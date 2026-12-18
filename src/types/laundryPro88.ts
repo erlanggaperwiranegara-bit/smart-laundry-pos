@@ -189,6 +189,24 @@ export interface RevisionRequest {
   review_note?: string;
 }
 
+export interface OrderRefund88 {
+  id: string;
+  order_id: string;
+  order_code: string;
+  store_id: string;
+  customer_name: string;
+  original_paid_amount: number;
+  refund_amount: number;
+  original_payment_method?: string | null;
+  refund_method: PaymentMethod88 | string;
+  ledger_bucket: 'cash' | 'qris' | 'edc' | 'transfer';
+  reason: string;
+  executed_by_user_id?: string | null;
+  executed_by_name: string;
+  refunded_at: string;
+  created_at?: string;
+}
+
 export interface PaymentEvent88 {
   id: string;
   order_id: string;
@@ -213,6 +231,8 @@ export interface ShiftClosingReport88 {
   opening_cash?: number;
   cash_sales?: number;
   cash_drawer_expenses?: number;
+  cash_refunds?: number;
+  non_cash_refunds?: number;
   cash_expected: number;
   cash_counted: number;
   cash_diff: number;
@@ -327,6 +347,12 @@ export interface LaundryOrder88 {
   delivery_assigned_to?: string | null;
   revision_request?: RevisionRequest | null;
   manager_audit_logs?: ManagerAuditLogEntry[];
+  refund_amount?: number | null;
+  refund_method?: string | null;
+  refunded_at?: string | null;
+  cancelled_at?: string | null;
+  cancelled_by_name?: string | null;
+  cancel_reason?: string | null;
   order_date?: string;
   estimated_completion?: string;
   created_at: string;
@@ -794,10 +820,15 @@ export function buildShiftClosingWAMessage(params: {
   unpaidReceivablesToday?: number;
   previousOrdersSettledToday?: number;
   cashSales: number;
+  grossCashSales?: number;
+  cashRefunds?: number;
+  nonCashRefunds?: number;
+  totalRefunds?: number;
   edcTotal: number;
   qrisTotal: number;
   transferTotal: number;
   grandTotal: number;
+  grossGrandTotal?: number;
   expenses: ExpenseRecord88[];
   totalExpenses: number;
   cashDrawerExpenses: number;
@@ -829,11 +860,25 @@ export function buildShiftClosingWAMessage(params: {
   const turnoverLines =
     params.todayOrderTurnover !== undefined
       ? `*OMZET ORDER VS UANG MASUK*\n` +
-        `• Omzet Order Dibuat Hari Ini: ${formatRp(params.todayOrderTurnover)}\n` +
+        `• Omzet Order Valid Hari Ini: ${formatRp(params.todayOrderTurnover)}\n` +
         `• Belum Bayar / Sisa Piutang Hari Ini: ${formatRp(params.unpaidReceivablesToday || 0)}\n` +
         `• Pelunasan Order Hari Sebelumnya: ${formatRp(params.previousOrdersSettledToday || 0)}\n` +
         `────────────────────\n`
       : '';
+
+  const cashRefundAmt = Number(params.cashRefunds || 0);
+  const nonCashRefundAmt = Number(params.nonCashRefunds || 0);
+  const totalRefundAmt = Number(params.totalRefunds ?? cashRefundAmt + nonCashRefundAmt);
+  const refundLines =
+    totalRefundAmt > 0
+      ? `*PENGEMBALIAN DANA (REFUND BATAL)*\n` +
+        `• Refund Tunai (Potong Laci): -${formatRp(cashRefundAmt)}\n` +
+        `• Refund Non-Tunai (Transfer/QRIS): -${formatRp(nonCashRefundAmt)}\n` +
+        `*Total Refund Hari Ini: -${formatRp(totalRefundAmt)}*\n` +
+        `────────────────────\n`
+      : '';
+
+  const grossCashVal = params.grossCashSales ?? params.cashSales + cashRefundAmt;
 
   return (
     `*LAPORAN TUTUP SHIFT — ${params.storeName.toUpperCase()}*\n` +
@@ -841,13 +886,18 @@ export function buildShiftClosingWAMessage(params: {
     `Petugas/Kasir: *${params.cashierName}*\n` +
     `────────────────────\n` +
     `${turnoverLines}` +
-    `*UANG MASUK HARI INI (DITERIMA NYATA)*\n` +
-    `• Cash: ${formatRp(params.cashSales)}\n` +
-    `• EDC: ${formatRp(params.edcTotal)}\n` +
-    `• QRIS: ${formatRp(params.qrisTotal)}\n` +
-    `• Transfer: ${formatRp(params.transferTotal)}\n` +
-    `*Total Uang Masuk Hari Ini: ${formatRp(params.grandTotal)}*\n` +
+    `*PENDAPATAN DITERIMA BERSIH HARI INI*\n` +
+    (totalRefundAmt > 0 && params.grossGrandTotal !== undefined
+      ? `• Pembayaran Masuk Kotor: ${formatRp(params.grossGrandTotal)}\n` +
+        `• Dikurangi Total Refund: -${formatRp(totalRefundAmt)}\n`
+      : '') +
+    `• Cash (Bersih): ${formatRp(params.cashSales)}\n` +
+    `• EDC (Bersih): ${formatRp(params.edcTotal)}\n` +
+    `• QRIS (Bersih): ${formatRp(params.qrisTotal)}\n` +
+    `• Transfer (Bersih): ${formatRp(params.transferTotal)}\n` +
+    `*Total Pendapatan Bersih Hari Ini: ${formatRp(params.grandTotal)}*\n` +
     `────────────────────\n` +
+    `${refundLines}` +
     `*RINCIAN PENGELUARAN HARI INI*\n` +
     `${expenseLines}\n` +
     `*Total Pengeluaran: ${formatRp(params.totalExpenses)}*\n` +
@@ -855,6 +905,9 @@ export function buildShiftClosingWAMessage(params: {
     `────────────────────\n` +
     `*PERHITUNGAN LACI KASIR*\n` +
     `• Modal Awal: ${formatRp(params.openingCash)}\n` +
+    `• Pembayaran Tunai Masuk: +${formatRp(grossCashVal)}\n` +
+    `• Pengeluaran Laci Kasir: -${formatRp(params.cashDrawerExpenses)}\n` +
+    (cashRefundAmt > 0 ? `• Refund Tunai (Batal): -${formatRp(cashRefundAmt)}\n` : '') +
     `• Target Cash Fisik: *${formatRp(params.targetCashFisik)}*\n` +
     `• Uang Fisik Dihitung: *${formatRp(params.cashCounted)}*\n` +
     `• Selisih Kas: *${diffText}*\n` +

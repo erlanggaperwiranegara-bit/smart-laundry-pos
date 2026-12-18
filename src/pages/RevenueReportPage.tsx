@@ -161,6 +161,11 @@ interface MonthlyViewRow {
   qris_revenue: number;
   transfer_revenue: number;
   total_revenue: number;
+  gross_revenue?: number;
+  cash_refunds?: number;
+  non_cash_refunds?: number;
+  total_refunds?: number;
+  refund_count?: number;
   exp_detergent: number;
   exp_plastic: number;
   exp_gas: number;
@@ -308,6 +313,10 @@ export const RevenueReportPage: React.FC = () => {
           qrisRevenue: 0,
           transferRevenue: 0,
           totalRevenue: 0,
+          grossRevenue: 0,
+          totalRefunds: 0,
+          cashRefunds: 0,
+          nonCashRefunds: 0,
           expDetergent: 0,
           expPlastic: 0,
           expGas: 0,
@@ -321,11 +330,21 @@ export const RevenueReportPage: React.FC = () => {
         };
         map.set(monthKey, bucket);
       }
+      const rowNetRev = Number(row.total_revenue || 0);
+      const rowRefunds = Number(row.total_refunds || 0);
+      const rowGrossRev =
+        row.gross_revenue !== undefined && row.gross_revenue !== null
+          ? Number(row.gross_revenue)
+          : rowNetRev + rowRefunds;
       bucket.cashRevenue += Number(row.cash_revenue || 0);
       bucket.edcRevenue += Number(row.edc_revenue || 0);
       bucket.qrisRevenue += Number(row.qris_revenue || 0);
       bucket.transferRevenue += Number(row.transfer_revenue || 0);
-      bucket.totalRevenue += Number(row.total_revenue || 0);
+      bucket.totalRevenue += rowNetRev;
+      bucket.grossRevenue = (bucket.grossRevenue || 0) + rowGrossRev;
+      bucket.totalRefunds = (bucket.totalRefunds || 0) + rowRefunds;
+      bucket.cashRefunds = (bucket.cashRefunds || 0) + Number(row.cash_refunds || 0);
+      bucket.nonCashRefunds = (bucket.nonCashRefunds || 0) + Number(row.non_cash_refunds || 0);
       bucket.expDetergent += Number(row.exp_detergent || 0);
       bucket.expPlastic += Number(row.exp_plastic || 0);
       bucket.expGas += Number(row.exp_gas || 0);
@@ -349,6 +368,10 @@ export const RevenueReportPage: React.FC = () => {
         qrisRevenue: acc.qrisRevenue + m.qrisRevenue,
         transferRevenue: acc.transferRevenue + m.transferRevenue,
         totalRevenue: acc.totalRevenue + m.totalRevenue,
+        grossRevenue: acc.grossRevenue + (m.grossRevenue ?? m.totalRevenue),
+        totalRefunds: acc.totalRefunds + (m.totalRefunds || 0),
+        cashRefunds: acc.cashRefunds + (m.cashRefunds || 0),
+        nonCashRefunds: acc.nonCashRefunds + (m.nonCashRefunds || 0),
         expDetergent: acc.expDetergent + m.expDetergent,
         expPlastic: acc.expPlastic + m.expPlastic,
         expGas: acc.expGas + m.expGas,
@@ -366,6 +389,10 @@ export const RevenueReportPage: React.FC = () => {
         qrisRevenue: 0,
         transferRevenue: 0,
         totalRevenue: 0,
+        grossRevenue: 0,
+        totalRefunds: 0,
+        cashRefunds: 0,
+        nonCashRefunds: 0,
         expDetergent: 0,
         expPlastic: 0,
         expGas: 0,
@@ -735,13 +762,19 @@ export const RevenueReportPage: React.FC = () => {
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between">
               <CardTitle className="text-xs font-extrabold uppercase tracking-wide text-emerald-700">
-                Total Pendapatan ({monthlyBuckets.length} Bulan)
+                Pendapatan Diterima Bersih ({monthlyBuckets.length} Bulan)
               </CardTitle>
               <TrendingUp className="h-5 w-5 text-emerald-600" />
             </div>
             <p className="text-2xl sm:text-3xl font-black text-slate-900">
               {formatRp(totals.totalRevenue)}
             </p>
+            {totals.totalRefunds > 0 && (
+              <p className="text-[11px] font-semibold text-slate-600">
+                Bayar Masuk {formatRp(totals.grossRevenue)} − Refund Batal{' '}
+                <span className="text-rose-700 font-bold">{formatRp(totals.totalRefunds)}</span>
+              </p>
+            )}
           </CardHeader>
           <CardContent className="grid grid-cols-2 gap-2 pt-1 text-xs">
             <div className="rounded-lg bg-emerald-50 border border-emerald-100 p-2">

@@ -404,13 +404,21 @@ export const KasirHomeView: React.FC = () => {
           <div className="rounded-2xl bg-slate-900 text-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <p className="text-xs sm:text-sm font-bold uppercase tracking-wider text-slate-300">
-                TOTAL PENDAPATAN HARI INI
+                TOTAL PENDAPATAN BERSIH HARI INI
               </p>
               <p className="text-xs text-slate-400 mt-0.5">
                 Belum Lunas / Piutang Hari Ini:{' '}
                 <span className="font-bold text-amber-300">
                   {formatRp(revenue.unpaidReceivablesToday)} ({revenue.unpaidCountToday} order — tidak masuk total di kanan)
                 </span>
+                {revenue.totalRefunds > 0 && (
+                  <>
+                    {' • '}Refund Batal:{' '}
+                    <span className="font-bold text-rose-300">
+                      -{formatRp(revenue.totalRefunds)} ({revenue.refundCount} order)
+                    </span>
+                  </>
+                )}
               </p>
             </div>
             <p className="text-3xl sm:text-4xl font-black text-emerald-400 tracking-tight">

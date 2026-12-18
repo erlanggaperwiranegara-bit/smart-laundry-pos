@@ -111,6 +111,10 @@ export interface FinancialMonthlyBucket {
   qrisRevenue: number;
   transferRevenue: number;
   totalRevenue: number;
+  grossRevenue?: number;
+  totalRefunds?: number;
+  cashRefunds?: number;
+  nonCashRefunds?: number;
   expDetergent: number;
   expPlastic: number;
   expGas: number;
@@ -139,6 +143,10 @@ export interface FinancialExportPayload {
     qrisRevenue: number;
     transferRevenue: number;
     totalRevenue: number;
+    grossRevenue?: number;
+    totalRefunds?: number;
+    cashRefunds?: number;
+    nonCashRefunds?: number;
     expDetergent: number;
     expPlastic: number;
     expGas: number;
@@ -183,19 +191,27 @@ export async function exportFinancialResumeToExcel(payload: FinancialExportPaylo
   s1.addRow([`Tanggal Export: ${new Date().toLocaleString('id-ID')}`]);
   s1.addRow([]);
 
-  // Block A: Ringkasan Pemasukan (per metode bayar)
-  const incHeader = s1.addRow(['RINGKASAN PEMASUKAN (PER METODE BAYAR)', 'NOMINAL (Rp)']);
+  // Block A: Ringkasan Pemasukan (per metode bayar — basis kas bersih setelah refund)
+  const incHeader = s1.addRow(['RINGKASAN PEMASUKAN BERSIH (BASIS KAS)', 'NOMINAL (Rp)']);
   styleHeaderRow(incHeader, 'FF059669');
-  [
-    ['Cash (Tunai)', payload.totals.cashRevenue],
-    ['EDC', payload.totals.edcRevenue],
-    ['QRIS', payload.totals.qrisRevenue],
-    ['Transfer Bank', payload.totals.transferRevenue],
-    ['TOTAL PENDAPATAN', payload.totals.totalRevenue],
-  ].forEach(([label, val], idx) => {
+  const totalRefundVal = Number(payload.totals.totalRefunds || 0);
+  const grossRevVal =
+    payload.totals.grossRevenue !== undefined
+      ? payload.totals.grossRevenue
+      : payload.totals.totalRevenue + totalRefundVal;
+  const incomeRows: Array<[string, number, boolean?]> = [
+    ['Total Pembayaran Masuk (Kotor)', grossRevVal],
+    ['Dikurangi Total Refund (Order Batal)', -totalRefundVal],
+    ['Cash (Tunai Bersih)', payload.totals.cashRevenue],
+    ['EDC (Bersih)', payload.totals.edcRevenue],
+    ['QRIS (Bersih)', payload.totals.qrisRevenue],
+    ['Transfer Bank (Bersih)', payload.totals.transferRevenue],
+    ['PENDAPATAN DITERIMA BERSIH', payload.totals.totalRevenue, true],
+  ];
+  incomeRows.forEach(([label, val, isTotal]) => {
     const r = s1.addRow([label, val]);
-    r.getCell(2).numFmt = '"Rp "#,##0';
-    if (idx === 4) {
+    r.getCell(2).numFmt = '"Rp "#,##0;-"Rp "#,##0;"Rp "0';
+    if (isTotal) {
       r.font = { bold: true };
       r.getCell(2).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD1FAE5' } };
     }

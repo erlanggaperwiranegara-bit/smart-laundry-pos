@@ -26,6 +26,7 @@ import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
 import { useStore } from '@/contexts/StoreContext';
 import type { DailyRevenueSummary88 } from '@/hooks/useDailyRevenueLedger';
+import { computeShiftTargetCash } from '@/utils/orderCancellationRefund';
 import {
   buildShiftClosingWAMessage,
   buildWhatsAppUrl,
@@ -115,7 +116,16 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   );
 
   const openingCash = Math.max(0, Number(openingCashInput) || 0);
-  const targetCashFisik = Math.max(0, openingCash + revenue.cash - cashDrawerExpenses);
+  const grossCashSales = revenue.grossCash ?? revenue.cash + (revenue.cashRefunds || 0);
+  const cashRefunds = Number(revenue.cashRefunds || 0);
+  const nonCashRefunds = Number(revenue.nonCashRefunds || 0);
+  const totalRefunds = Number(revenue.totalRefunds || 0);
+  const targetCashFisik = computeShiftTargetCash({
+    openingCash,
+    grossCashSales,
+    cashDrawerExpenses,
+    cashRefunds,
+  });
 
   useEffect(() => {
     if (open) {
@@ -142,10 +152,15 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       unpaidReceivablesToday: revenue.unpaidReceivablesToday,
       previousOrdersSettledToday: revenue.previousOrdersSettledToday,
       cashSales: revenue.cash,
+      grossCashSales,
+      cashRefunds,
+      nonCashRefunds,
+      totalRefunds,
       edcTotal: revenue.edc,
       qrisTotal: revenue.qris,
       transferTotal: revenue.transfer,
       grandTotal: revenue.total,
+      grossGrandTotal: revenue.grossTotal,
       expenses: todayExpenses,
       totalExpenses: totalExpensesToday,
       cashDrawerExpenses,
@@ -175,6 +190,8 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
         opening_cash: openingCash,
         cash_sales: revenue.cash,
         cash_drawer_expenses: cashDrawerExpenses,
+        cash_refunds: cashRefunds,
+        non_cash_refunds: nonCashRefunds,
         cash_expected: targetCashFisik,
         cash_counted: cashCounted,
         cash_diff: cashDiff,
@@ -186,7 +203,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
         notes:
           notes.trim() ||
           (cashDiff === 0
-            ? `Laci kasir cocok 100% (Modal ${formatRp(openingCash)} + Cash ${formatRp(revenue.cash)} - Pengeluaran Laci ${formatRp(cashDrawerExpenses)}).`
+            ? `Laci kasir cocok 100% (Modal ${formatRp(openingCash)} + Cash Masuk ${formatRp(grossCashSales)} - Pengeluaran Laci ${formatRp(cashDrawerExpenses)}${cashRefunds > 0 ? ` - Refund Tunai ${formatRp(cashRefunds)}` : ''}).`
             : undefined),
       });
 
@@ -235,8 +252,14 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
               <span>Pelunasan Order Hari Sebelumnya (dibayar hari ini)</span>
               <span className="font-bold">+{formatRp(revenue.previousOrdersSettledToday)}</span>
             </div>
+            {totalRefunds > 0 && (
+              <div className="flex justify-between text-rose-700">
+                <span>Total Refund Pembatalan Hari Ini ({revenue.refundCount} order)</span>
+                <span className="font-bold">-{formatRp(totalRefunds)}</span>
+              </div>
+            )}
             <div className="border-t pt-1.5 flex justify-between text-sm font-black text-emerald-800">
-              <span>TOTAL UANG MASUK HARI INI (Diterima Nyata)</span>
+              <span>PENDAPATAN DITERIMA BERSIH HARI INI</span>
               <span>{formatRp(revenue.total)}</span>
             </div>
           </div>
@@ -292,9 +315,9 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
               <div className="flex justify-between text-emerald-800">
                 <span className="flex items-center gap-1.5">
                   <PlusCircle className="h-3.5 w-3.5 text-emerald-600" />
-                  Total Bayar Cash Hari Ini
+                  Pembayaran Tunai Masuk Hari Ini
                 </span>
-                <span className="font-bold">+{formatRp(revenue.cash)}</span>
+                <span className="font-bold">+{formatRp(grossCashSales)}</span>
               </div>
               <div className="flex justify-between text-rose-700">
                 <span className="flex items-center gap-1.5">
@@ -303,6 +326,19 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
                 </span>
                 <span className="font-bold">-{formatRp(cashDrawerExpenses)}</span>
               </div>
+              <div className="flex justify-between text-rose-800">
+                <span className="flex items-center gap-1.5">
+                  <MinusCircle className="h-3.5 w-3.5 text-rose-600" />
+                  Refund Tunai (Batal Order)
+                </span>
+                <span className="font-bold">-{formatRp(cashRefunds)}</span>
+              </div>
+              {nonCashRefunds > 0 && (
+                <p className="text-[11px] text-slate-500 pl-5">
+                  * Info: Refund Non-Tunai / Transfer ({formatRp(nonCashRefunds)}) mengurangi pendapatan
+                  bersih tetapi tidak memotong uang fisik laci kasir.
+                </p>
+              )}
               {todayExpenses.length > 0 && (
                 <div className="rounded-lg bg-white border p-2 space-y-1 text-[11px] text-slate-600">
                   <p className="font-bold text-slate-700">

@@ -35,6 +35,11 @@ import {
   OrderAuditLogBadgeList,
 } from '@/components/orders/ManagerDirectActionModals';
 import {
+  executeOrderCancellationWithRefund,
+  getRefundMethodShortLabel,
+  type RefundMethodOption,
+} from '@/utils/orderCancellationRefund';
+import {
   buildOverdueRackReminderWAMessage,
   buildWhatsAppUrl,
   formatDateTimeID,
@@ -255,17 +260,57 @@ export const OwnerManagerDashboard: React.FC = () => {
   const handleReviewRevisionWithReason = async (
     order: LaundryOrder88,
     approve: boolean,
-    reason: string
+    reason: string,
+    refundMethod?: RefundMethodOption
   ) => {
     if (!order.revision_request) return;
-    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
     const isCancel = order.revision_request.type === 'cancel';
+
+    const updatedReq = {
+      ...order.revision_request,
+      status: approve ? ('approved' as const) : ('rejected' as const),
+      reviewed_by: user?.full_name || ROLE_LABELS[appRole],
+      reviewed_at: new Date().toISOString(),
+      review_note: reason,
+    };
+
+    if (approve && isCancel) {
+      try {
+        const result = await executeOrderCancellationWithRefund({
+          order,
+          reason,
+          refundMethod,
+          actorUserId: user?.id,
+          actorName: user?.full_name || user?.email || ROLE_LABELS[appRole],
+          actorRoleLabel: ROLE_LABELS[appRole],
+          auditAction: 'approve_revision',
+          auditActionLabel: 'Setujui Pembatalan Order',
+          updatedRevisionRequest: updatedReq,
+        });
+        queryClient.invalidateQueries({ queryKey: ['orders'] });
+        queryClient.invalidateQueries({ queryKey: ['payment-events'] });
+        queryClient.invalidateQueries({ queryKey: ['financial-report'] });
+        refreshAll();
+        if (result.alreadyCancelled) {
+          toast.info(`${getOrderDisplayCode(order)} sudah dibatalkan sebelumnya (anti dobel refund).`);
+        } else if (result.refundAmount > 0 && result.refundMethod) {
+          toast.success(
+            `Pembatalan ${getOrderDisplayCode(order)} DISETUJUI • Refund otomatis ${formatRp(result.refundAmount)} (${getRefundMethodShortLabel(result.refundMethod)}) tercatat.`
+          );
+        } else {
+          toast.success(`Pembatalan ${getOrderDisplayCode(order)} DISETUJUI (Refund Rp 0).`);
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Gagal menyetujui pembatalan');
+      }
+      return;
+    }
+
+    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
     const auditEntry = buildAuditEntry(
       approve ? 'approve_revision' : 'reject_revision',
       approve
-        ? isCancel
-          ? 'Setujui Pembatalan Order'
-          : 'Setujui Revisi Berat/Harga'
+        ? 'Setujui Revisi Berat/Harga'
         : isCancel
           ? 'Tolak Pembatalan Order'
           : 'Tolak Revisi Berat/Harga',
@@ -275,20 +320,11 @@ export const OwnerManagerDashboard: React.FC = () => {
         : undefined
     );
 
-    const updatedReq = {
-      ...order.revision_request,
-      status: approve ? 'approved' : 'rejected',
-      reviewed_by: user?.full_name || ROLE_LABELS[appRole],
-      reviewed_at: new Date().toISOString(),
-      review_note: reason,
-    };
     const patch: Record<string, unknown> = {
       revision_request: updatedReq,
       manager_audit_logs: [auditEntry, ...existingLogs],
     };
-    if (approve && isCancel) {
-      patch.execution_status = 'cancelled';
-    } else if (
+    if (
       approve &&
       order.revision_request.type === 'weight_revision' &&
       order.revision_request.proposed_total
@@ -446,13 +482,21 @@ export const OwnerManagerDashboard: React.FC = () => {
           <div className="rounded-2xl bg-slate-900 text-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                TOTAL PENDAPATAN HARI INI
+                TOTAL PENDAPATAN BERSIH HARI INI
               </p>
               <p className="text-xs text-slate-400">
                 Piutang / Belum Lunas Hari Ini:{' '}
                 <span className="font-bold text-amber-300">
                   {formatRp(dailyRevenue.unpaidReceivablesToday)} ({dailyRevenue.unpaidCountToday} order)
                 </span>
+                {dailyRevenue.totalRefunds > 0 && (
+                  <>
+                    {' • '}Refund Batal:{' '}
+                    <span className="font-bold text-rose-300">
+                      -{formatRp(dailyRevenue.totalRefunds)} ({dailyRevenue.refundCount} order)
+                    </span>
+                  </>
+                )}
               </p>
             </div>
             <p className="text-3xl font-black text-emerald-400">

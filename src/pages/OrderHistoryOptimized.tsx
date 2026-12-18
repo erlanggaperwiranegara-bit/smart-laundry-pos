@@ -48,6 +48,11 @@ import {
 } from '@/components/orders/ManagerDirectActionModals';
 import { extractOrderIroningVolume } from '@/utils/ironingProductivity';
 import {
+  executeOrderCancellationWithRefund,
+  getRefundMethodShortLabel,
+  type RefundMethodOption,
+} from '@/utils/orderCancellationRefund';
+import {
   STATUS_META,
   buildIroningWAMessage,
   buildReadyPickupWAMessage,
@@ -137,6 +142,8 @@ export const OrderHistory = () => {
 
   const refreshAll = () => {
     queryClient.invalidateQueries({ queryKey: ['orders'] });
+    queryClient.invalidateQueries({ queryKey: ['payment-events'] });
+    queryClient.invalidateQueries({ queryKey: ['financial-report'] });
     queryClient.invalidateQueries({ queryKey: ['revenue-summary'] });
     void refetch();
   };
@@ -418,20 +425,36 @@ export const OrderHistory = () => {
     );
   };
 
-  const handleDirectCancelOrder = async (order: LaundryOrder88, reason: string) => {
-    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
-    const auditEntry = createAuditEntry(
-      'cancel_order',
-      'Batalkan Order Langsung',
+  const handleDirectCancelOrder = async (
+    order: LaundryOrder88,
+    reason: string,
+    refundMethod?: RefundMethodOption
+  ) => {
+    const result = await executeOrderCancellationWithRefund({
+      order,
       reason,
-      `Status diubah ke Dibatalkan (${formatRp(order.total_amount)})`
-    );
-
-    await updateOrderFields(order, {
-      execution_status: 'cancelled',
-      manager_audit_logs: [auditEntry, ...existingLogs],
+      refundMethod,
+      actorUserId: user?.id,
+      actorName: user?.full_name || user?.email || ROLE_LABELS[appRole],
+      actorRoleLabel: ROLE_LABELS[appRole],
+      auditAction: 'cancel_order',
+      auditActionLabel: 'Batalkan Order Langsung',
     });
-    toast.success(`${getOrderDisplayCode(order)} dibatalkan langsung & tercatat di Jejak Audit.`);
+
+    refreshAll();
+    if (result.alreadyCancelled) {
+      toast.info(`${getOrderDisplayCode(order)} sudah berstatus dibatalkan (tidak ada refund ganda).`);
+      return;
+    }
+    if (result.refundAmount > 0 && result.refundMethod) {
+      toast.success(
+        `${getOrderDisplayCode(order)} dibatalkan • Refund otomatis ${formatRp(result.refundAmount)} (${getRefundMethodShortLabel(result.refundMethod)}) tercatat & pendapatan diperbarui.`
+      );
+    } else {
+      toast.success(
+        `${getOrderDisplayCode(order)} dibatalkan (Belum Bayar • Refund Rp 0) & tercatat di Jejak Audit.`
+      );
+    }
   };
 
   const handleReassignIroning = async (
@@ -462,17 +485,50 @@ export const OrderHistory = () => {
   const handleReviewRevisionWithReason = async (
     order: LaundryOrder88,
     approve: boolean,
-    reason: string
+    reason: string,
+    refundMethod?: RefundMethodOption
   ) => {
     if (!order.revision_request) return;
-    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
     const isCancel = order.revision_request.type === 'cancel';
+
+    const updatedReq = {
+      ...order.revision_request,
+      status: approve ? ('approved' as const) : ('rejected' as const),
+      reviewed_by: user?.full_name || ROLE_LABELS[appRole],
+      reviewed_at: new Date().toISOString(),
+      review_note: reason,
+    };
+
+    if (approve && isCancel) {
+      const result = await executeOrderCancellationWithRefund({
+        order,
+        reason,
+        refundMethod,
+        actorUserId: user?.id,
+        actorName: user?.full_name || user?.email || ROLE_LABELS[appRole],
+        actorRoleLabel: ROLE_LABELS[appRole],
+        auditAction: 'approve_revision',
+        auditActionLabel: 'Setujui Pembatalan Order',
+        updatedRevisionRequest: updatedReq,
+      });
+      refreshAll();
+      if (result.alreadyCancelled) {
+        toast.info(`${getOrderDisplayCode(order)} sudah dibatalkan sebelumnya (anti dobel refund).`);
+      } else if (result.refundAmount > 0 && result.refundMethod) {
+        toast.success(
+          `Pembatalan ${getOrderDisplayCode(order)} DISETUJUI • Refund otomatis ${formatRp(result.refundAmount)} (${getRefundMethodShortLabel(result.refundMethod)}) tercatat.`
+        );
+      } else {
+        toast.success(`Pembatalan ${getOrderDisplayCode(order)} DISETUJUI (Refund Rp 0).`);
+      }
+      return;
+    }
+
+    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
     const auditEntry = createAuditEntry(
       approve ? 'approve_revision' : 'reject_revision',
       approve
-        ? isCancel
-          ? 'Setujui Pembatalan Order'
-          : 'Setujui Revisi Berat/Harga'
+        ? 'Setujui Revisi Berat/Harga'
         : isCancel
           ? 'Tolak Pembatalan Order'
           : 'Tolak Revisi Berat/Harga',
@@ -482,20 +538,11 @@ export const OrderHistory = () => {
         : undefined
     );
 
-    const updatedReq = {
-      ...order.revision_request,
-      status: approve ? 'approved' : 'rejected',
-      reviewed_by: user?.full_name || ROLE_LABELS[appRole],
-      reviewed_at: new Date().toISOString(),
-      review_note: reason,
-    };
     const patch: Record<string, unknown> = {
       revision_request: updatedReq,
       manager_audit_logs: [auditEntry, ...existingLogs],
     };
-    if (approve && isCancel) {
-      patch.execution_status = 'cancelled';
-    } else if (
+    if (
       approve &&
       order.revision_request.type === 'weight_revision' &&
       order.revision_request.proposed_total
@@ -761,6 +808,21 @@ export const OrderHistory = () => {
                       </span>
                     </div>
                   </div>
+
+                  {/* Cancelled + Refund Indicator Banner */}
+                  {order.execution_status === 'cancelled' && (
+                    <div className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-extrabold">
+                        PESANAN DIBATALKAN
+                        {order.cancel_reason ? ` — ${order.cancel_reason}` : ''}
+                      </span>
+                      <Badge className="bg-rose-600 text-white font-bold">
+                        {Number(order.refund_amount || 0) > 0
+                          ? `Refund ${formatRp(Number(order.refund_amount || 0))} (${getRefundMethodShortLabel(order.refund_method)})`
+                          : 'Belum Bayar • Refund Rp 0'}
+                      </Badge>
+                    </div>
+                  )}
 
                   {/* Mismatch Alert Banner */}
                   {order.execution_status === 'held_mismatch' && (

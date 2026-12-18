@@ -40,6 +40,14 @@ import {
   type LaundryOrder88,
   type ProductionStatus,
 } from '@/types/laundryPro88';
+import {
+  REFUND_METHOD_LABELS,
+  fetchOrderPaidInfo,
+  getRefundMethodShortLabel,
+  resolveDefaultRefundMethod,
+  resolveOrderPaidAmount,
+  type RefundMethodOption,
+} from '@/utils/orderCancellationRefund';
 
 /* -------------------------------------------------------------------------- */
 /* 1. Direct Adjust & Unlock Held Mismatch Order (Manager / Owner)            */
@@ -242,7 +250,12 @@ interface ReviewApprovalModalProps {
   onOpenChange: (open: boolean) => void;
   order: LaundryOrder88 | null;
   decision: 'approve' | 'reject';
-  onConfirm: (order: LaundryOrder88, approve: boolean, reason: string) => Promise<void>;
+  onConfirm: (
+    order: LaundryOrder88,
+    approve: boolean,
+    reason: string,
+    refundMethod?: RefundMethodOption
+  ) => Promise<void>;
 }
 
 export const ManagerReviewApprovalModal: React.FC<ReviewApprovalModalProps> = ({
@@ -253,10 +266,28 @@ export const ManagerReviewApprovalModal: React.FC<ReviewApprovalModalProps> = ({
   onConfirm,
 }) => {
   const [reason, setReason] = useState('');
+  const [paidAmount, setPaidAmount] = useState(0);
+  const [originalMethod, setOriginalMethod] = useState<string | null>(null);
+  const [refundMethod, setRefundMethod] = useState<RefundMethodOption>('cash');
   const [saving, setSaving] = useState(false);
 
+  const isCancelApproval = decision === 'approve' && order?.revision_request?.type === 'cancel';
+
   useEffect(() => {
-    if (open) setReason('');
+    if (!open || !order) return;
+    setReason('');
+    const initialPaid = resolveOrderPaidAmount(order);
+    setPaidAmount(initialPaid);
+    setOriginalMethod(order.payment_method || null);
+    setRefundMethod(resolveDefaultRefundMethod(order.payment_method));
+
+    if (decision === 'approve' && order.revision_request?.type === 'cancel') {
+      void fetchOrderPaidInfo(order).then((info) => {
+        setPaidAmount(info.paidAmount);
+        setOriginalMethod(info.originalMethod);
+        setRefundMethod(resolveDefaultRefundMethod(info.originalMethod));
+      });
+    }
   }, [open, order, decision]);
 
   if (!order) return null;
@@ -265,7 +296,7 @@ export const ManagerReviewApprovalModal: React.FC<ReviewApprovalModalProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className={`flex items-center gap-2 ${approve ? 'text-emerald-800' : 'text-rose-800'}`}>
             {approve ? <ThumbsUp className="h-5 w-5" /> : <ThumbsDown className="h-5 w-5" />}
@@ -294,6 +325,57 @@ export const ManagerReviewApprovalModal: React.FC<ReviewApprovalModalProps> = ({
               </p>
             ) : null}
           </div>
+
+          {isCancelApproval && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3 text-xs space-y-2">
+              <p className="font-extrabold uppercase tracking-wide text-blue-900">
+                Ringkasan Pengembalian Dana (Refund Otomatis)
+              </p>
+              <div className="flex justify-between text-slate-700">
+                <span>Total Tagihan Order</span>
+                <span className="font-bold">{formatRp(order.total_amount)}</span>
+              </div>
+              <div className="flex justify-between text-slate-800">
+                <span>Uang Sudah Dibayar ({originalMethod ? getRefundMethodShortLabel(originalMethod) : 'Belum Bayar'})</span>
+                <span className="font-extrabold">{formatRp(paidAmount)}</span>
+              </div>
+              <div className="border-t border-blue-200 pt-1.5 flex justify-between text-sm font-black text-rose-700">
+                <span>Nominal Refund Otomatis</span>
+                <span>{formatRp(paidAmount)}</span>
+              </div>
+              {paidAmount === 0 ? (
+                <p className="text-[11px] text-slate-600">
+                  Pesanan belum dibayar — refund otomatis <b>Rp 0</b> (tidak memotong laci maupun saldo).
+                </p>
+              ) : (
+                <div className="space-y-1 pt-1">
+                  <Label htmlFor="review-refund-method" className="text-xs font-bold text-slate-800">
+                    Metode Pengembalian Dana (Default mengikuti bayar asli)
+                  </Label>
+                  <Select
+                    value={refundMethod}
+                    onValueChange={(v) => setRefundMethod(v as RefundMethodOption)}
+                  >
+                    <SelectTrigger id="review-refund-method" className="h-10 bg-white text-xs font-bold">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(Object.keys(REFUND_METHOD_LABELS) as RefundMethodOption[]).map((m) => (
+                        <SelectItem key={m} value={m}>
+                          {REFUND_METHOD_LABELS[m]}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-slate-600">
+                    {refundMethod === 'cash'
+                      ? 'Refund Tunai otomatis mengurangi target uang tunai di Laci Kasir shift hari ini.'
+                      : 'Refund Non-Tunai mengurangi pendapatan bersih tanpa memotong uang fisik laci kasir.'}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <Label htmlFor="review-audit-reason" className="font-bold text-sm">
@@ -329,7 +411,12 @@ export const ManagerReviewApprovalModal: React.FC<ReviewApprovalModalProps> = ({
               if (!canSubmit) return;
               setSaving(true);
               try {
-                await onConfirm(order, approve, reason.trim());
+                await onConfirm(
+                  order,
+                  approve,
+                  reason.trim(),
+                  isCancelApproval && paidAmount > 0 ? refundMethod : undefined
+                );
                 onOpenChange(false);
               } finally {
                 setSaving(false);
@@ -351,7 +438,11 @@ interface DirectCancelModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   order: LaundryOrder88 | null;
-  onConfirm: (order: LaundryOrder88, reason: string) => Promise<void>;
+  onConfirm: (
+    order: LaundryOrder88,
+    reason: string,
+    refundMethod?: RefundMethodOption
+  ) => Promise<void>;
 }
 
 export const ManagerDirectCancelModal: React.FC<DirectCancelModalProps> = ({
@@ -361,10 +452,24 @@ export const ManagerDirectCancelModal: React.FC<DirectCancelModalProps> = ({
   onConfirm,
 }) => {
   const [reason, setReason] = useState('');
+  const [paidAmount, setPaidAmount] = useState(0);
+  const [originalMethod, setOriginalMethod] = useState<string | null>(null);
+  const [refundMethod, setRefundMethod] = useState<RefundMethodOption>('cash');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (open) setReason('');
+    if (!open || !order) return;
+    setReason('');
+    const initialPaid = resolveOrderPaidAmount(order);
+    setPaidAmount(initialPaid);
+    setOriginalMethod(order.payment_method || null);
+    setRefundMethod(resolveDefaultRefundMethod(order.payment_method));
+
+    void fetchOrderPaidInfo(order).then((info) => {
+      setPaidAmount(info.paidAmount);
+      setOriginalMethod(info.originalMethod);
+      setRefundMethod(resolveDefaultRefundMethod(info.originalMethod));
+    });
   }, [open, order]);
 
   if (!order) return null;
@@ -372,24 +477,74 @@ export const ManagerDirectCancelModal: React.FC<DirectCancelModalProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-rose-700">
             <Ban className="h-5 w-5" />
-            Batalkan Order Langsung
+            Batalkan Order &amp; Proses Refund
           </DialogTitle>
           <DialogDescription>
             Order <b>{getOrderDisplayCode(order)}</b> • {order.customer_name} ({formatRp(order.total_amount)}).
-            Pembatalan langsung dieksekusi dan dicatat ke Jejak Audit untuk pantauan Owner.
+            Pembatalan langsung dieksekusi, dana masuk direfund otomatis, dan dicatat ke Jejak Audit.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-3 py-1">
-          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900 flex items-start gap-2">
+          <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-3 text-xs space-y-2">
+            <p className="font-extrabold uppercase tracking-wide text-blue-900">
+              Rincian Refund Otomatis (Berdasarkan Uang Masuk)
+            </p>
+            <div className="flex justify-between text-slate-700">
+              <span>Total Tagihan Order</span>
+              <span className="font-bold">{formatRp(order.total_amount)}</span>
+            </div>
+            <div className="flex justify-between text-slate-800">
+              <span>
+                Sudah Dibayar ({originalMethod ? getRefundMethodShortLabel(originalMethod) : 'Belum Bayar'})
+              </span>
+              <span className="font-extrabold">{formatRp(paidAmount)}</span>
+            </div>
+            <div className="border-t border-blue-200 pt-1.5 flex justify-between text-sm font-black text-rose-700">
+              <span>Nominal Refund Otomatis</span>
+              <span>{formatRp(paidAmount)}</span>
+            </div>
+            {paidAmount === 0 ? (
+              <p className="text-[11px] text-slate-600">
+                Belum ada pembayaran masuk — refund otomatis <b>Rp 0</b> (tidak memotong laci kasir maupun saldo transfer/QRIS).
+              </p>
+            ) : (
+              <div className="space-y-1 pt-1">
+                <Label htmlFor="direct-refund-method" className="text-xs font-bold text-slate-800">
+                  Metode Pengembalian Dana (Bisa diubah jika berbeda)
+                </Label>
+                <Select
+                  value={refundMethod}
+                  onValueChange={(v) => setRefundMethod(v as RefundMethodOption)}
+                >
+                  <SelectTrigger id="direct-refund-method" className="h-10 bg-white text-xs font-bold">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(REFUND_METHOD_LABELS) as RefundMethodOption[]).map((m) => (
+                      <SelectItem key={m} value={m}>
+                        {REFUND_METHOD_LABELS[m]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-[11px] text-slate-600">
+                  {refundMethod === 'cash'
+                    ? 'Refund Tunai otomatis memotong Target Cash Fisik Laci Kasir shift berjalan.'
+                    : 'Refund Non-Tunai mengurangi pendapatan bersih tanpa memotong uang fisik laci kasir.'}
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5 text-xs text-rose-900 flex items-start gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
             <span>
-              Status order akan langsung diubah menjadi <b>Dibatalkan</b>. Pastikan pelanggan sudah
-              dikonfirmasi.
+              Status order akan diubah menjadi <b>Dibatalkan</b> dan tidak dapat direfund ulang (anti dobel refund).
             </span>
           </div>
 
@@ -421,14 +576,22 @@ export const ManagerDirectCancelModal: React.FC<DirectCancelModalProps> = ({
               if (!canSubmit) return;
               setSaving(true);
               try {
-                await onConfirm(order, reason.trim());
+                await onConfirm(
+                  order,
+                  reason.trim(),
+                  paidAmount > 0 ? refundMethod : undefined
+                );
                 onOpenChange(false);
               } finally {
                 setSaving(false);
               }
             }}
           >
-            {saving ? 'Membatalkan...' : 'Konfirmasi Batalkan Order'}
+            {saving
+              ? 'Memproses...'
+              : paidAmount > 0
+                ? `Batalkan & Refund ${formatRp(paidAmount)}`
+                : 'Konfirmasi Batalkan Order'}
           </Button>
         </DialogFooter>
       </DialogContent>
