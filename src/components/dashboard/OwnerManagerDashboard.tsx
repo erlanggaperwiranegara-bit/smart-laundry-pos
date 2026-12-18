@@ -63,9 +63,15 @@ const NEAR_DEADLINE_MS = 6 * 3600 * 1000;
 
 export const OwnerManagerDashboard: React.FC = () => {
   const { userStores, switchStore } = useStore();
-  const { user, appRole } = useAuth();
+  const { user, appRole, homePermissions } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+
+  const isOwner = appRole === 'owner';
+  const activeOperationalStores = useMemo(
+    () => userStores.filter((s) => s.is_active !== false),
+    [userStores]
+  );
 
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('ALL');
   const [resolveMismatchOrder, setResolveMismatchOrder] = useState<LaundryOrder88 | null>(null);
@@ -76,10 +82,10 @@ export const OwnerManagerDashboard: React.FC = () => {
 
   const targetStoreIds = useMemo(() => {
     if (selectedBranchFilter === 'ALL') {
-      return userStores.map((s) => s.store_id);
+      return activeOperationalStores.map((s) => s.store_id);
     }
     return [selectedBranchFilter];
-  }, [selectedBranchFilter, userStores]);
+  }, [selectedBranchFilter, activeOperationalStores]);
 
   // 1. Live cash-basis daily revenue ledger (Order Lunas + DP + Pelunasan hari ini)
   const {
@@ -385,18 +391,20 @@ export const OwnerManagerDashboard: React.FC = () => {
             <RefreshCw className={`h-4 w-4 mr-1.5 ${isRefetching ? 'animate-spin' : ''}`} />
             Segarkan
           </Button>
-          <Button
-            onClick={() => navigate('/pos')}
-            className="h-12 px-4 font-bold bg-blue-600 hover:bg-blue-700 rounded-xl"
-          >
-            <Plus className="h-4 w-4 mr-1.5" />
-            Input Order
-          </Button>
+          {(isOwner || homePermissions.can_create_order) && (
+            <Button
+              onClick={() => navigate('/pos')}
+              className="h-12 px-4 font-bold bg-blue-600 hover:bg-blue-700 rounded-xl"
+            >
+              <Plus className="h-4 w-4 mr-1.5" />
+              Input Order
+            </Button>
+          )}
         </div>
       </div>
 
-      {/* Filter Per Cabang atau Gabungan 4 Cabang (Owner multi-cabang vs Kepala Cabang 1 cabang) */}
-      {userStores.length > 1 ? (
+      {/* Filter Per Cabang atau Gabungan Cabang Aktif (Owner multi-cabang vs Manager 1 cabang) */}
+      {activeOperationalStores.length > 1 ? (
         <div className="rounded-2xl border bg-white p-3.5 flex flex-wrap items-center gap-2 shadow-sm">
           <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500 flex items-center gap-1.5 mr-1">
             <Building2 className="h-4 w-4 text-blue-600" />
@@ -411,9 +419,9 @@ export const OwnerManagerDashboard: React.FC = () => {
                 : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
             }`}
           >
-            Semua {userStores.length} Cabang
+            Semua {activeOperationalStores.length} Cabang Aktif
           </button>
-          {userStores.map((store) => {
+          {activeOperationalStores.map((store) => {
             const code = getBranchCodeByStore(store.store_id, store.store_name);
             const active = selectedBranchFilter === store.store_id;
             return (
@@ -432,17 +440,18 @@ export const OwnerManagerDashboard: React.FC = () => {
             );
           })}
         </div>
-      ) : userStores[0] ? (
+      ) : activeOperationalStores[0] ? (
         <div className="rounded-2xl border border-blue-200 bg-blue-50/60 px-4 py-3 flex items-center gap-2 text-sm font-bold text-blue-950">
           <Building2 className="h-4 w-4 text-blue-600" />
-          <span>Cabang Penempatan: {userStores[0].store_name}</span>
+          <span>Cabang Penempatan: {activeOperationalStores[0].store_name}</span>
           <Badge className="bg-blue-600 text-white font-mono">
-            {getBranchCodeByStore(userStores[0].store_id, userStores[0].store_name)}
+            {getBranchCodeByStore(activeOperationalStores[0].store_id, activeOperationalStores[0].store_name)}
           </Badge>
         </div>
       ) : null}
 
       {/* 1. Pendapatan Masuk Hari Ini + 4 Metode Bayar */}
+      {(isOwner || homePermissions.show_daily_revenue) && (
       <Card className="border-emerald-200 shadow-md rounded-2xl bg-white">
         <CardContent className="p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -505,6 +514,7 @@ export const OwnerManagerDashboard: React.FC = () => {
           </div>
         </CardContent>
       </Card>
+      )}
 
       {/* KPI Counter Strip (KPI 2..5) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

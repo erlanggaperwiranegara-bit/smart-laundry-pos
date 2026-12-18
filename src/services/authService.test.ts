@@ -88,6 +88,8 @@ describe('authService (Supabase Auth)', () => {
       phone: '08123456789',
       role: 'staff',
       store_id: '22222222-2222-2222-2222-222222222222',
+      can_iron: false,
+      home_permissions: null,
       is_active: true,
     });
     expect(authService.isAuthenticated()).toBe(true);

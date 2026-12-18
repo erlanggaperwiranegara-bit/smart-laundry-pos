@@ -16,6 +16,9 @@ export const StoreSelector: React.FC = () => {
   const { currentStore, userStores, switchStore } = useStore();
   const [isOpen, setIsOpen] = useState(false);
 
+  // Operational switcher only displays active branches (archived branches live in StoreManagement & Reports)
+  const activeStores = userStores.filter((s) => s.is_active !== false);
+
   const handleStoreSwitch = useCallback((storeId: string, storeName: string) => {
     
     // Close the dropdown first
@@ -27,15 +30,15 @@ export const StoreSelector: React.FC = () => {
     });
   }, [switchStore]);
 
-  if (userStores.length === 0) {
+  if (activeStores.length === 0) {
     return null;
   }
 
-  if (userStores.length === 1) {
+  if (activeStores.length === 1) {
     return (
       <div className="flex items-center gap-2 px-3 py-2 bg-muted rounded-md">
         <Building2 className="h-4 w-4" />
-        <span className="text-sm font-medium">{currentStore?.store_name || 'No Store'}</span>
+        <span className="text-sm font-medium">{currentStore?.store_name || activeStores[0].store_name}</span>
       </div>
     );
   }
@@ -52,9 +55,9 @@ export const StoreSelector: React.FC = () => {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64">
-        <DropdownMenuLabel>Switch Store</DropdownMenuLabel>
+        <DropdownMenuLabel>Pilih Cabang Aktif</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {userStores.map((store) => (
+        {activeStores.map((store) => (
           <DropdownMenuItem
             key={store.store_id}
             onSelect={() => {

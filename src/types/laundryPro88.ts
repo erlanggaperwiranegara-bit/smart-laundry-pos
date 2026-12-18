@@ -340,6 +340,7 @@ export interface LaundryOrder88 {
   mismatch_note?: string | null;
   wa_washed_sent?: boolean;
   wa_ironing_sent?: boolean;
+  ironing_wa_sent_at?: string | null;
   wa_ready_sent?: boolean;
   rack_location?: string | null;
   rack_stored_at?: string | null;
@@ -771,16 +772,23 @@ export function buildIroningWAMessage(order: LaundryOrder88, storeName: string):
 export function buildReadyPickupWAMessage(order: LaundryOrder88, storeName: string): string {
   const code = getOrderDisplayCode(order);
   const remaining = getRemainingBalance(order);
-  const pcs = getOrderFinalPcs(order) ?? '-';
+  const title = formatBranchTitleForWA(storeName);
+  const serviceNames = (order.order_items || [])
+    .map((item) => item.service_name?.trim())
+    .filter(Boolean);
+  const serviceLine =
+    serviceNames.length > 0 ? `Layanan: ${serviceNames.join(', ')}\n` : '';
   const paymentNote =
     remaining > 0
       ? `Sisa Tagihan: *${formatRp(remaining)}* (bisa bayar via Cash / QRIS / EDC / Transfer saat ambil).`
       : `Status Pembayaran: *LUNAS*.`;
 
   return (
-    `Halo Kak *${order.customer_name}*, cucian Anda di *${storeName}* sudah *SIAP DIAMBIL*! ✅\n\n` +
+    `*Update ${title}*\n\n` +
+    `Yth. Kak *${order.customer_name}*,\n` +
+    `Pesanan Anda sudah *SIAP DIAMBIL*! ✅\n\n` +
     `Kode Order: *${code}*\n` +
-    `Jumlah Potong: *${pcs} pcs*\n` +
+    `${serviceLine}` +
     `Lokasi Penyimpanan: *${order.rack_location || 'Rak Bawah'}*\n` +
     `${paymentNote}\n\n` +
     `Silakan tunjukkan kode order ini saat pengambilan. Terima kasih!`
@@ -956,10 +964,12 @@ export function buildWarehouseRecapWAMessage(params: {
 export function buildOverdueRackReminderWAMessage(order: LaundryOrder88, storeName: string, daysStored: number): string {
   const code = getOrderDisplayCode(order);
   const remaining = getRemainingBalance(order);
+  const title = formatBranchTitleForWA(storeName);
   return (
-    `Halo Kak *${order.customer_name}*, pengingat ramah dari *${storeName}*:\n\n` +
-    `Paket cucian Kode Order *${code}* (${getOrderFinalPcs(order) ?? '-'} pcs, ${order.rack_location || 'Rak Bawah'}) sudah selesai & tersimpan selama *${daysStored} hari*.\n` +
-    (remaining > 0 ? `Sisa Tagihan: *${formatRp(remaining)}*.\n` : `Status: *LUNAS*.\n`) +
+    `*Pengingat ${title}*\n\n` +
+    `Yth. Kak *${order.customer_name}*,\n` +
+    `Paket cucian Kode Order *${code}* (${order.rack_location || 'Rak Bawah'}) sudah selesai & tersimpan selama *${daysStored} hari*.\n` +
+    (remaining > 0 ? `Sisa Tagihan: *${formatRp(remaining)}*.\n` : `Status Pembayaran: *LUNAS*.\n`) +
     `Silakan diambil di cabang atau balas pesan ini jika ingin dijadwalkan pengantaran (Delivery). Terima kasih!`
   );
 }

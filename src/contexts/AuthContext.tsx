@@ -4,10 +4,17 @@ import { useQueryClient } from '@tanstack/react-query';
 import { authService, User } from '@/services/authService';
 import { useToast } from '@/hooks/use-toast';
 import { ROLE_LABELS, type AppRole } from '@/types/laundryPro88';
+import {
+  canUserIron,
+  resolveHomePermissions,
+  type HomePermissions88,
+} from '@/utils/homePermissions';
 
 interface AuthContextType {
   user: User | null;
   appRole: AppRole;
+  canIron: boolean;
+  homePermissions: HomePermissions88;
   clockInAt: string | null;
   session: Session | null;
   loading: boolean;
@@ -313,10 +320,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const resolvedAppRole: AppRole =
     user?.app_role ?? (user?.role === 'laundry_owner' ? 'owner' : 'kasir');
+  const resolvedCanIron = canUserIron(user, resolvedAppRole);
+  const resolvedHomePermissions = resolveHomePermissions(resolvedAppRole, user?.home_permissions);
 
   const value: AuthContextType = {
     user,
     appRole: resolvedAppRole,
+    canIron: resolvedCanIron,
+    homePermissions: resolvedHomePermissions,
     clockInAt,
     session,
     loading,

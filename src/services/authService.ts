@@ -2,6 +2,38 @@ import { createClient, type AuthChangeEvent, type Session } from '@supabase/supa
 import { supabase } from '@/integrations/supabase/client';
 import type { Database } from '@/integrations/supabase/types';
 import type { AppRole } from '@/types/laundryPro88';
+import type { HomePermissions88, PartialHomePermissions88 } from '@/utils/homePermissions';
+
+export interface StoreArchiveStats88 {
+  store_id: string;
+  store_name: string;
+  is_active: boolean;
+  archived_at: string | null;
+  orders_count: number;
+  active_orders_count: number;
+  payment_events_count: number;
+  refunds_count: number;
+  shifts_count: number;
+  expenses_count: number;
+  services_count: number;
+  customers_count: number;
+  users_count: number;
+  active_users_count: number;
+  ironing_logs_count: number;
+  warehouse_tx_count: number;
+  points_count: number;
+  active_stores_total: number;
+  can_archive: boolean;
+  can_hard_delete: boolean;
+}
+
+export interface AssignedStoreStatus88 {
+  has_store: boolean;
+  store_id?: string;
+  store_name?: string;
+  is_active?: boolean;
+  archived_at?: string | null;
+}
 
 export interface User {
   id: string;
@@ -11,6 +43,8 @@ export interface User {
   role: 'staff' | 'laundry_owner';
   app_role?: AppRole;
   store_id?: string;
+  can_iron?: boolean;
+  home_permissions?: PartialHomePermissions88;
   is_active: boolean;
 }
 
@@ -90,6 +124,8 @@ class AuthService {
     role: string;
     app_role?: AppRole | null;
     store_id?: string | null;
+    can_iron?: boolean | null;
+    home_permissions?: PartialHomePermissions88;
     is_active: boolean;
   }): User {
     const mapped: User = {
@@ -99,6 +135,8 @@ class AuthService {
       phone: row.phone ?? undefined,
       role: row.role as 'staff' | 'laundry_owner',
       store_id: row.store_id ?? undefined,
+      can_iron: Boolean(row.can_iron),
+      home_permissions: row.home_permissions ?? null,
       is_active: row.is_active,
     };
     if (row.app_role) {
@@ -110,7 +148,7 @@ class AuthService {
   async fetchUserProfile(authUserId: string): Promise<User | null> {
     const { data, error } = await supabase
       .from('users')
-      .select('id, email, full_name, phone, role, app_role, store_id, is_active')
+      .select('id, email, full_name, phone, role, app_role, store_id, can_iron, home_permissions, is_active')
       .eq('id', authUserId)
       .maybeSingle();
 
@@ -592,6 +630,86 @@ class AuthService {
       throw new Error(data.error);
     }
     return data as T;
+  }
+
+  async ownerUpdateEmployeeAccess(params: {
+    userId: string;
+    appRole?: AppRole;
+    storeId?: string | null;
+    updateStore?: boolean;
+    canIron?: boolean;
+    homePermissions?: HomePermissions88 | null;
+    updatePermissions?: boolean;
+  }): Promise<void> {
+    await this.requireAuthenticatedUserId();
+    const { error } = await (supabase as any).rpc('owner_update_employee_access', {
+      p_user_id: params.userId,
+      p_app_role: params.appRole ?? null,
+      p_store_id: params.storeId ?? null,
+      p_update_store: Boolean(params.updateStore),
+      p_can_iron: typeof params.canIron === 'boolean' ? params.canIron : null,
+      p_home_permissions: params.homePermissions ?? null,
+      p_update_permissions: Boolean(params.updatePermissions),
+    });
+    if (error) {
+      throw new Error(error.message || 'Gagal memperbarui otoritas karyawan');
+    }
+  }
+
+  async getStoreArchiveStats(storeId: string): Promise<StoreArchiveStats88> {
+    await this.requireAuthenticatedUserId();
+    const { data, error } = await (supabase as any).rpc('get_store_archive_stats', {
+      p_store_id: storeId,
+    });
+    if (error) {
+      throw new Error(error.message || 'Gagal memeriksa status arsip cabang');
+    }
+    return data as StoreArchiveStats88;
+  }
+
+  async archiveStore(storeId: string): Promise<void> {
+    await this.requireAuthenticatedUserId();
+    const { error } = await (supabase as any).rpc('archive_store', {
+      p_store_id: storeId,
+    });
+    if (error) {
+      throw new Error(error.message || 'Gagal menonaktifkan cabang');
+    }
+  }
+
+  async reactivateStore(storeId: string): Promise<void> {
+    await this.requireAuthenticatedUserId();
+    const { error } = await (supabase as any).rpc('reactivate_store', {
+      p_store_id: storeId,
+    });
+    if (error) {
+      throw new Error(error.message || 'Gagal mengaktifkan kembali cabang');
+    }
+  }
+
+  async hardDeleteStoreSafe(storeId: string, confirmStoreName: string): Promise<void> {
+    await this.requireAuthenticatedUserId();
+    const stats = await this.getStoreArchiveStats(storeId);
+    if (confirmStoreName.trim() !== (stats.store_name || '').trim()) {
+      throw new Error('Nama konfirmasi cabang tidak persis sama.');
+    }
+    if (!stats.can_hard_delete) {
+      throw new Error('Gunakan Nonaktifkan Cabang karena cabang memiliki data riwayat.');
+    }
+    const { error } = await supabase.from('stores').delete().eq('id', storeId);
+    if (error) {
+      throw new Error(error.message || 'Gagal menghapus cabang secara permanen');
+    }
+  }
+
+  async getMyAssignedStoreStatus(): Promise<AssignedStoreStatus88 | null> {
+    try {
+      const { data, error } = await (supabase as any).rpc('get_my_assigned_store_status');
+      if (error || !data) return null;
+      return data as AssignedStoreStatus88;
+    } catch {
+      return null;
+    }
   }
 
   async setStoreWaSender(

@@ -32,6 +32,7 @@ import { RevenueReportPage } from "./pages/RevenueReportPage";
 import { EmployeesPage } from "./pages/EmployeesPage";
 import { WarehousePage } from "./pages/WarehousePage";
 import { IroningPerformancePage } from "./pages/IroningPerformancePage";
+import { SetrikaWorkspacePage } from "./pages/SetrikaWorkspacePage";
 
 // Mounted once for the app's lifetime: wires the unified offline-sync
 // trigger set (online event, focus/visibility, foreground poll) so queued
@@ -136,6 +137,16 @@ const App = () => (
                           <WarehousePage />
                         </AppLayout>
                       </OwnerRoute>
+                    </ProtectedRoute>
+                  } 
+                />
+                <Route 
+                  path="/setrika" 
+                  element={
+                    <ProtectedRoute>
+                      <AppLayout>
+                        <SetrikaWorkspacePage />
+                      </AppLayout>
                     </ProtectedRoute>
                   } 
                 />

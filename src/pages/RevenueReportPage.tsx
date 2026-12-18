@@ -216,6 +216,15 @@ export const RevenueReportPage: React.FC = () => {
   const [editNotes, setEditNotes] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
+  const activeStoresOnly = useMemo(
+    () => userStores.filter((s) => s.is_active !== false),
+    [userStores]
+  );
+  const archivedStoresOnly = useMemo(
+    () => userStores.filter((s) => s.is_active === false),
+    [userStores]
+  );
+
   const targetStoreIds = useMemo(() => {
     if (!isOwner || userStores.length <= 1) {
       return userStores.map((s) => s.store_id);
@@ -223,8 +232,11 @@ export const RevenueReportPage: React.FC = () => {
     if (selectedBranch === 'ALL') {
       return userStores.map((s) => s.store_id);
     }
+    if (selectedBranch === 'ACTIVE_ONLY') {
+      return activeStoresOnly.map((s) => s.store_id);
+    }
     return [selectedBranch];
-  }, [isOwner, selectedBranch, userStores]);
+  }, [isOwner, selectedBranch, userStores, activeStoresOnly]);
 
   const storeNameMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -685,11 +697,27 @@ export const RevenueReportPage: React.FC = () => {
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
-                Semua {userStores.length} Cabang
+                {archivedStoresOnly.length > 0
+                  ? `Semua + Arsip (${userStores.length})`
+                  : `Semua ${userStores.length} Cabang`}
               </button>
+              {archivedStoresOnly.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedBranch('ACTIVE_ONLY')}
+                  className={`min-h-[42px] rounded-xl px-3.5 py-1.5 text-xs sm:text-sm font-bold border-2 transition-all ${
+                    selectedBranch === 'ACTIVE_ONLY'
+                      ? 'bg-emerald-700 text-white border-emerald-800'
+                      : 'bg-emerald-50 text-emerald-900 border-emerald-200 hover:bg-emerald-100'
+                  }`}
+                >
+                  Hanya Aktif ({activeStoresOnly.length})
+                </button>
+              )}
               {userStores.map((s) => {
                 const code = getBranchCodeByStore(s.store_id, s.store_name);
                 const active = selectedBranch === s.store_id;
+                const isArchivedBranch = s.is_active === false;
                 return (
                   <button
                     key={s.store_id}
@@ -697,11 +725,16 @@ export const RevenueReportPage: React.FC = () => {
                     onClick={() => setSelectedBranch(s.store_id)}
                     className={`min-h-[42px] rounded-xl px-3.5 py-1.5 text-xs sm:text-sm font-bold border-2 transition-all ${
                       active
-                        ? 'bg-blue-600 text-white border-blue-700'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        ? isArchivedBranch
+                          ? 'bg-amber-600 text-white border-amber-700'
+                          : 'bg-blue-600 text-white border-blue-700'
+                        : isArchivedBranch
+                          ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                     }`}
                   >
                     {s.store_name.replace('Laundry Pro 88 - ', '')} ({code})
+                    {isArchivedBranch ? ' • Arsip' : ''}
                   </button>
                 );
               })}

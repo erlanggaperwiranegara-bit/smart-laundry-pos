@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -61,8 +61,12 @@ function toLocalDateStr(d: Date): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-export const SetrikaHomeView: React.FC = () => {
-  const { user, clockInAt, signOut } = useAuth();
+interface SetrikaHomeViewProps {
+  embedded?: boolean;
+}
+
+export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = false }) => {
+  const { user, appRole, clockInAt, signOut } = useAuth();
   const { currentStore } = useStore();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -94,6 +98,7 @@ export const SetrikaHomeView: React.FC = () => {
   } = useQuery({
     queryKey: ['orders', 'setrika-home', storeId],
     enabled: !!storeId,
+    refetchInterval: 15000,
     queryFn: async (): Promise<LaundryOrder88[]> => {
       const { data, error } = await supabase
         .from('orders')
@@ -105,6 +110,33 @@ export const SetrikaHomeView: React.FC = () => {
       return (data || []) as unknown as LaundryOrder88[];
     },
   });
+
+  useEffect(() => {
+    if (!storeId || typeof (supabase as any).channel !== 'function') return;
+    const channel = (supabase as any)
+      .channel(`setrika-orders-${storeId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'orders',
+          filter: `store_id=eq.${storeId}`,
+        },
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['orders', 'setrika-home', storeId] });
+          void refetchOrders();
+        }
+      )
+      .subscribe();
+    return () => {
+      try {
+        void (supabase as any).removeChannel?.(channel);
+      } catch {
+        // ignore
+      }
+    };
+  }, [storeId, queryClient, refetchOrders]);
 
   // Fetch permanent ironing productivity logs for the logged-in penyetrika
   const {
@@ -393,7 +425,9 @@ export const SetrikaHomeView: React.FC = () => {
                     {staffName}
                   </h1>
                   <Badge className="bg-purple-100 text-purple-900 border border-purple-300 text-[11px] font-bold">
-                    Setrika
+                    {appRole === 'setrika' || appRole === 'operator'
+                      ? 'Setrika'
+                      : 'Rangkap Setrika'}
                   </Badge>
                 </div>
                 <p className="text-xs text-slate-600 truncate">
@@ -415,15 +449,17 @@ export const SetrikaHomeView: React.FC = () => {
               >
                 <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={handleLogout}
-                className="h-11 px-3 font-bold border-rose-200 text-rose-700 hover:bg-rose-50 rounded-xl"
-              >
-                <LogOut className="h-4 w-4 sm:mr-1.5" />
-                <span className="hidden sm:inline">Keluar</span>
-              </Button>
+              {!embedded && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleLogout}
+                  className="h-11 px-3 font-bold border-rose-200 text-rose-700 hover:bg-rose-50 rounded-xl"
+                >
+                  <LogOut className="h-4 w-4 sm:mr-1.5" />
+                  <span className="hidden sm:inline">Keluar</span>
+                </Button>
+              )}
             </div>
           </div>
 

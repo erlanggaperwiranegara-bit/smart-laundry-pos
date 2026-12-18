@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Archive,
   Building2,
   ListChecks,
   MapPin,
@@ -18,6 +19,7 @@ import { StoreSettingsCard } from './StoreSettingsCard';
 import { WhatsAppSenderCard } from './WhatsAppSenderCard';
 import { StoreReceiptBrandingCard } from './StoreReceiptBrandingCard';
 import { OrderFormSettingsCard } from './OrderFormSettingsCard';
+import { StoreArchiveDeleteCard } from './StoreArchiveDeleteCard';
 import { useStore } from '@/contexts/StoreContext';
 import { StoreWithOwnershipInfo } from '@/types/multi-tenant';
 import { getBranchCodeByStore } from '@/types/laundryPro88';
@@ -43,10 +45,13 @@ export const StoreManagement: React.FC = () => {
     userStores[0] ||
     null;
 
+  const activeBranches = userStores.filter((s) => s.is_active !== false);
+  const archivedBranches = userStores.filter((s) => s.is_active === false);
+
   const handleStoreSelect = (store: StoreWithOwnershipInfo) => {
     setSelectedStoreId(store.store_id);
     if (switchingRef.current) return;
-    if (store.store_id !== currentStore?.store_id) {
+    if (store.is_active !== false && store.store_id !== currentStore?.store_id) {
       switchingRef.current = true;
       switchStore(store.store_id);
       setTimeout(() => {
@@ -115,49 +120,97 @@ export const StoreManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* 4 Branch Selector Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        {userStores.map((store) => {
-          const code = getBranchCodeByStore(store.store_id, store.store_name);
-          const isSelected = selectedStore?.store_id === store.store_id;
-          return (
-            <button
-              key={store.store_id}
-              type="button"
-              onClick={() => handleStoreSelect(store)}
-              className={`rounded-2xl border-2 p-4 text-left transition-all ${
-                isSelected
-                  ? 'border-blue-600 bg-blue-50/70 shadow-md ring-2 ring-blue-200'
-                  : 'border-slate-200 bg-white hover:border-slate-300 hover:shadow-sm'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <Badge
-                  className={
-                    isSelected
-                      ? 'bg-blue-600 text-white font-mono font-bold'
-                      : 'bg-slate-100 text-slate-700 font-mono font-bold'
-                  }
-                >
-                  {code}
-                </Badge>
-                <Badge variant={store.is_active ? 'default' : 'secondary'} className="text-[11px]">
-                  {store.is_active ? 'Aktif' : 'Nonaktif'}
-                </Badge>
-              </div>
-              <p className="font-extrabold text-slate-900 text-sm line-clamp-1">
-                {store.store_name}
-              </p>
-              <p className="text-xs text-slate-500 mt-1 line-clamp-1">
-                {store.store_address || 'Alamat belum diatur'}
-              </p>
-              <p className="text-xs text-slate-600 font-medium mt-1">
-                WA: {store.store_phone || '-'}
-              </p>
-            </button>
-          );
-        })}
+      {/* Active Branch Selector Cards */}
+      <div className="space-y-2.5">
+        <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
+          Cabang Aktif ({activeBranches.length})
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {activeBranches.map((store) => {
+            const code = getBranchCodeByStore(store.store_id, store.store_name);
+            const isSelected = selectedStore?.store_id === store.store_id;
+            return (
+              <button
+                key={store.store_id}
+                type="button"
+                onClick={() => handleStoreSelect(store)}
+                className={`rounded-2xl border-2 p-4 text-left transition-all ${
+                  isSelected
+                    ? 'border-blue-600 bg-blue-50/70 shadow-md ring-2 ring-blue-200'
+                    : 'border-slate-200 bg-white hover:border-slate-300 hover:shadow-sm'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <Badge
+                    className={
+                      isSelected
+                        ? 'bg-blue-600 text-white font-mono font-bold'
+                        : 'bg-slate-100 text-slate-700 font-mono font-bold'
+                    }
+                  >
+                    {code}
+                  </Badge>
+                  <Badge variant="default" className="text-[11px] bg-emerald-600 text-white">
+                    Aktif
+                  </Badge>
+                </div>
+                <p className="font-extrabold text-slate-900 text-sm line-clamp-1">
+                  {store.store_name}
+                </p>
+                <p className="text-xs text-slate-500 mt-1 line-clamp-1">
+                  {store.store_address || 'Alamat belum diatur'}
+                </p>
+                <p className="text-xs text-slate-600 font-medium mt-1">
+                  WA: {store.store_phone || '-'}
+                </p>
+              </button>
+            );
+          })}
+        </div>
       </div>
+
+      {/* Archived Branch Cards (if any) */}
+      {archivedBranches.length > 0 && (
+        <div className="space-y-2.5">
+          <p className="text-xs font-extrabold uppercase tracking-wider text-amber-700 flex items-center gap-1.5">
+            <Archive className="h-3.5 w-3.5" />
+            Cabang Diarsipkan / Nonaktif ({archivedBranches.length})
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {archivedBranches.map((store) => {
+              const code = getBranchCodeByStore(store.store_id, store.store_name);
+              const isSelected = selectedStore?.store_id === store.store_id;
+              return (
+                <button
+                  key={store.store_id}
+                  type="button"
+                  onClick={() => handleStoreSelect(store)}
+                  className={`rounded-2xl border-2 p-4 text-left transition-all ${
+                    isSelected
+                      ? 'border-amber-500 bg-amber-50/80 shadow-md ring-2 ring-amber-200'
+                      : 'border-amber-200 bg-amber-50/30 hover:border-amber-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <Badge className="bg-amber-200 text-amber-950 font-mono font-bold">
+                      {code}
+                    </Badge>
+                    <Badge className="text-[11px] bg-amber-100 text-amber-900 border border-amber-300">
+                      Diarsipkan
+                    </Badge>
+                  </div>
+                  <p className="font-extrabold text-slate-800 text-sm line-clamp-1">
+                    {store.store_name}
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1 line-clamp-1">
+                    Klik untuk melihat riwayat atau mengaktifkan kembali
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Selected Branch Settings Tabs */}
       {selectedStore && (
@@ -175,6 +228,10 @@ export const StoreManagement: React.FC = () => {
               <Sliders className="h-4 w-4" />
               Fitur Cabang & WhatsApp
             </TabsTrigger>
+            <TabsTrigger value="archive" className="h-10 px-4 font-bold rounded-lg gap-2">
+              <Archive className="h-4 w-4 text-amber-700" />
+              Arsip & Hapus Cabang
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="branding">
@@ -190,6 +247,15 @@ export const StoreManagement: React.FC = () => {
               <StoreSettingsCard />
               <WhatsAppSenderCard />
             </div>
+          </TabsContent>
+
+          <TabsContent value="archive">
+            <StoreArchiveDeleteCard
+              store={selectedStore}
+              onStoreChanged={() => {
+                setSelectedStoreId('');
+              }}
+            />
           </TabsContent>
         </Tabs>
       )}

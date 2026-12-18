@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  Archive,
   ArrowLeft,
   BarChart3,
   Boxes,
@@ -12,6 +13,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Shirt,
   Sparkles,
   UserCog,
   Users,
@@ -39,8 +41,8 @@ interface NavGroup {
 }
 
 export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
-  const { appRole, user, signOut } = useAuth();
-  const { currentStore } = useStore();
+  const { appRole, canIron, homePermissions, user, signOut } = useAuth();
+  const { currentStore, archivedAssignedStore } = useStore();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -60,6 +62,36 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     await signOut();
     navigate('/login', { replace: true });
   };
+
+  // Graceful screen if a non-owner staff user's assigned branch has been archived by Owner
+  if (!isOwner && archivedAssignedStore && !currentStore) {
+    return (
+      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-2xl border-2 border-amber-300 bg-white shadow-lg p-6 text-center space-y-4">
+          <div className="h-14 w-14 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center mx-auto">
+            <Archive className="h-7 w-7" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-black text-slate-900">Cabang Sedang Dinonaktifkan</h1>
+            <p className="text-sm text-slate-600">
+              Cabang penempatan Anda (<b>{archivedAssignedStore.store_name || 'Cabang'}</b>) saat ini dinonaktifkan / diarsipkan oleh Owner.
+            </p>
+            <p className="text-xs text-slate-500">
+              Data riwayat transaksi tetap aman. Silakan hubungi Owner jika cabang perlu diaktifkan kembali atau Anda perlu dipindahkan ke cabang lain.
+            </p>
+          </div>
+          <Button
+            type="button"
+            onClick={handleLogout}
+            className="w-full h-12 font-extrabold bg-slate-900 hover:bg-slate-800 text-white rounded-xl"
+          >
+            <LogOut className="h-4 w-4 mr-2" />
+            Keluar dari Akun
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   // Field roles (Kasir, Operator/Setrika, Delivery) on /home render their own dedicated,
   // distraction-free tablet header & workspace with ZERO sidebar/admin clutter.
@@ -142,10 +174,13 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           items: [
             { label: 'Dashboard', path: '/home', icon: Home },
             { label: 'Produksi & Order', path: '/order-history', icon: ClipboardList },
-            { label: 'Input Order', path: '/pos', icon: Plus },
+            ...(homePermissions.can_create_order
+              ? [{ label: 'Input Order', path: '/pos', icon: Plus }]
+              : []),
             { label: 'Pelanggan', path: '/customers', icon: Users },
             { label: 'Layanan', path: '/services', icon: Wrench },
             { label: 'Gudang', path: '/warehouse', icon: Boxes },
+            ...(canIron ? [{ label: 'Setrika', path: '/setrika', icon: Shirt }] : []),
             { label: 'Kinerja Setrika', path: '/ironing-performance', icon: Sparkles },
           ],
         },

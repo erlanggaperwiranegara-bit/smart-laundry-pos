@@ -1,6 +1,7 @@
 // Supabase Edge Function: manage-employees
 // Allows an authenticated Owner to create employee accounts, update role/branch/active status,
-// and reset employee passwords using Supabase Auth Admin API WITHOUT logging out the Owner.
+// configure can_iron & home_permissions, and reset employee passwords using Supabase Auth Admin API
+// WITHOUT logging out the Owner.
 //
 // Deploy with: supabase functions deploy manage-employees
 // Requires standard Supabase Edge Function env vars:
@@ -15,8 +16,37 @@ const corsHeaders = {
 
 type EmployeeAppRole = 'owner' | 'kepala_cabang' | 'manager' | 'kasir' | 'operator' | 'setrika' | 'delivery';
 
+const ALLOWED_HOME_PERMISSION_KEYS = [
+  'show_daily_revenue',
+  'can_record_expense',
+  'can_close_shift',
+  'can_create_order',
+  'can_pickup_order',
+  'show_tab_washer_dryer',
+  'show_tab_ironing_progress',
+  'show_tab_ready_rack',
+  'show_tab_hold',
+] as const;
+
+function sanitizeHomePermissions(raw: unknown): Record<string, boolean> | null {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const input = raw as Record<string, unknown>;
+  const cleaned: Record<string, boolean> = {};
+  for (const key of ALLOWED_HOME_PERMISSION_KEYS) {
+    if (typeof input[key] === 'boolean') {
+      cleaned[key] = input[key] as boolean;
+    }
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : null;
+}
+
 function mapAppRoleToDbRole(appRole: EmployeeAppRole): 'laundry_owner' | 'staff' {
   return appRole === 'owner' ? 'laundry_owner' : 'staff';
+}
+
+function isPureIroningRole(appRole?: string | null): boolean {
+  return appRole === 'setrika' || appRole === 'operator';
 }
 
 Deno.serve(async (req) => {
@@ -87,6 +117,13 @@ Deno.serve(async (req) => {
       const phone = body.phone ? String(body.phone).trim() : null;
       const appRole = (body.app_role || 'kasir') as EmployeeAppRole;
       const storeId = appRole === 'owner' ? null : (body.store_id || null);
+      const canIron = isPureIroningRole(appRole)
+        ? true
+        : typeof body.can_iron === 'boolean'
+          ? body.can_iron
+          : false;
+      const homePermissions =
+        'home_permissions' in body ? sanitizeHomePermissions(body.home_permissions) : null;
 
       if (!email || !fullName || password.length < 6) {
         return new Response(
@@ -129,6 +166,8 @@ Deno.serve(async (req) => {
             role: dbRole,
             app_role: appRole,
             store_id: storeId,
+            can_iron: canIron,
+            home_permissions: homePermissions,
             is_active: true,
             updated_at: new Date().toISOString(),
           },
@@ -179,7 +218,17 @@ Deno.serve(async (req) => {
 
     if (action === 'update_employee') {
       const targetUserId = String(body.user_id || '');
+      const { data: existingTarget } = await adminClient
+        .from('users')
+        .select('id, app_role, can_iron')
+        .eq('id', targetUserId)
+        .maybeSingle();
+
       const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      const effectiveRole =
+        typeof body.app_role === 'string'
+          ? (body.app_role as EmployeeAppRole)
+          : ((existingTarget?.app_role || 'kasir') as EmployeeAppRole);
 
       if (typeof body.is_active === 'boolean') patch.is_active = body.is_active;
       if (typeof body.full_name === 'string') patch.full_name = body.full_name.trim();
@@ -192,6 +241,18 @@ Deno.serve(async (req) => {
       }
       if ('store_id' in body && patch.app_role !== 'owner') {
         patch.store_id = body.store_id || null;
+      }
+
+      // Single source of truth for can_iron (always locked true for pure setrika/operator role)
+      if (isPureIroningRole(effectiveRole)) {
+        patch.can_iron = true;
+      } else if (typeof body.can_iron === 'boolean') {
+        patch.can_iron = body.can_iron;
+      }
+
+      // Nullable JSONB home_permissions (null restores role defaults)
+      if ('home_permissions' in body) {
+        patch.home_permissions = sanitizeHomePermissions(body.home_permissions);
       }
 
       const { data: updated, error: updateErr } = await adminClient

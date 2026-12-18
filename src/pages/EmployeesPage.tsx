@@ -4,10 +4,14 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   Mail,
   Phone,
+  RotateCcw,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
   UserCheck,
   UserCog,
   UserPlus,
@@ -49,6 +53,17 @@ import {
   type AppRole,
   type ManagedEmployeeRole,
 } from '@/types/laundryPro88';
+import {
+  HOME_PERMISSION_ITEMS,
+  countCustomOverrides,
+  getDefaultHomePermissionsForRole,
+  isPureIroningRole,
+  resolveHomePermissions,
+  sanitizeHomePermissionsForSave,
+  type HomePermissionKey,
+  type HomePermissions88,
+  type PartialHomePermissions88,
+} from '@/utils/homePermissions';
 
 interface EmployeeRow {
   id: string;
@@ -58,6 +73,8 @@ interface EmployeeRow {
   role: 'staff' | 'laundry_owner';
   app_role?: AppRole | null;
   store_id: string | null;
+  can_iron?: boolean | null;
+  home_permissions?: PartialHomePermissions88;
   is_active: boolean;
   created_at: string;
 }
@@ -109,6 +126,7 @@ export const EmployeesPage: React.FC = () => {
   const [storeId, setStoreId] = useState<string>(
     userStores[0]?.store_id || BRANCH_DEFINITIONS[0].id
   );
+  const [createCanIron, setCreateCanIron] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Reset password modal state
@@ -116,14 +134,20 @@ export const EmployeesPage: React.FC = () => {
   const [newPassword, setNewPassword] = useState('');
   const [showResetPass, setShowResetPass] = useState(false);
 
-  // Edit role/branch modal state
+  // Edit role/branch & home permissions modal state
   const [editTarget, setEditTarget] = useState<EmployeeRow | null>(null);
   const [editRole, setEditRole] = useState<ManagedEmployeeRole>('kasir');
   const [editStoreId, setEditStoreId] = useState<string>(BRANCH_DEFINITIONS[0].id);
+  const [editCanIron, setEditCanIron] = useState<boolean>(false);
+  const [editHomePermissions, setEditHomePermissions] = useState<HomePermissions88>(() =>
+    getDefaultHomePermissionsForRole('kasir')
+  );
+  const [editUseRoleDefaults, setEditUseRoleDefaults] = useState<boolean>(true);
 
   const branches = useMemo(() => {
-    if (userStores.length > 0) {
-      return userStores.map((s) => ({
+    const activeOnly = userStores.filter((s) => s.is_active !== false);
+    if (activeOnly.length > 0) {
+      return activeOnly.map((s) => ({
         id: s.store_id,
         name: s.store_name,
         code: getBranchCodeByStore(s.store_id, s.store_name),
@@ -137,7 +161,7 @@ export const EmployeesPage: React.FC = () => {
     queryFn: async (): Promise<EmployeeRow[]> => {
       const { data, error } = await supabase
         .from('users')
-        .select('id, email, full_name, phone, role, app_role, store_id, is_active, created_at')
+        .select('id, email, full_name, phone, role, app_role, store_id, can_iron, home_permissions, is_active, created_at')
         .order('created_at', { ascending: false });
       if (error) throw error;
       return (data || []) as unknown as EmployeeRow[];
@@ -174,6 +198,7 @@ export const EmployeesPage: React.FC = () => {
     setPassword('');
     setShowCreatePass(false);
     setAppRole('kasir');
+    setCreateCanIron(false);
     setStoreId(branches[0]?.id || BRANCH_DEFINITIONS[0].id);
   };
 
@@ -190,7 +215,8 @@ export const EmployeesPage: React.FC = () => {
 
     setSubmitting(true);
     try {
-      await authService.manageEmployees({
+      const effectiveCanIron = isPureIroningRole(appRole) ? true : createCanIron;
+      const created = await authService.manageEmployees<{ user?: { id?: string } }>({
         action: 'create_employee',
         full_name: fullName.trim(),
         email: email.trim().toLowerCase(),
@@ -198,7 +224,18 @@ export const EmployeesPage: React.FC = () => {
         password,
         app_role: appRole,
         store_id: appRole === 'owner' ? null : storeId,
+        can_iron: effectiveCanIron,
       });
+
+      if (created?.user?.id && effectiveCanIron) {
+        await authService.ownerUpdateEmployeeAccess({
+          userId: created.user.id,
+          appRole,
+          storeId: appRole === 'owner' ? null : storeId,
+          updateStore: appRole !== 'owner',
+          canIron: effectiveCanIron,
+        });
+      }
 
       toast.success(
         `Akun karyawan "${fullName.trim()}" berhasil dibuat! Sesi Owner Anda tetap aktif.`
@@ -278,6 +315,33 @@ export const EmployeesPage: React.FC = () => {
     setEditTarget(emp);
     setEditRole(mapped);
     setEditStoreId(emp.store_id || branches[0]?.id || BRANCH_DEFINITIONS[0].id);
+    setEditCanIron(isPureIroningRole(mapped) ? true : Boolean(emp.can_iron));
+    setEditHomePermissions(resolveHomePermissions(mapped, emp.home_permissions));
+    setEditUseRoleDefaults(!emp.home_permissions);
+  };
+
+  const handleEditRoleChange = (nextRole: ManagedEmployeeRole) => {
+    setEditRole(nextRole);
+    if (isPureIroningRole(nextRole)) {
+      setEditCanIron(true);
+    }
+    if (editUseRoleDefaults) {
+      setEditHomePermissions(getDefaultHomePermissionsForRole(nextRole));
+    }
+  };
+
+  const handleToggleHomePerm = (key: HomePermissionKey, checked: boolean) => {
+    setEditUseRoleDefaults(false);
+    setEditHomePermissions((prev) => ({ ...prev, [key]: checked }));
+  };
+
+  const handleRestoreRoleDefaults = () => {
+    setEditHomePermissions(getDefaultHomePermissionsForRole(editRole));
+    setEditUseRoleDefaults(true);
+    if (isPureIroningRole(editRole)) {
+      setEditCanIron(true);
+    }
+    toast.info('Otoritas Beranda dikembalikan ke bawaan role (klik Simpan untuk menerapkan).');
   };
 
   const handleSaveEditAccess = async (e: React.FormEvent) => {
@@ -285,15 +349,29 @@ export const EmployeesPage: React.FC = () => {
     if (!editTarget) return;
     setSubmitting(true);
     try {
-      await authService.manageEmployees({
-        action: 'update_employee',
-        user_id: editTarget.id,
-        app_role: editRole,
-        store_id: editRole === 'owner' ? null : editStoreId,
+      const effectiveCanIron = isPureIroningRole(editRole) ? true : editCanIron;
+      const persistedRole: AppRole = editRole === 'kepala_cabang' ? 'manager' : editRole;
+      const permsPayload =
+        persistedRole === 'owner' || editUseRoleDefaults
+          ? null
+          : sanitizeHomePermissionsForSave(editHomePermissions);
+
+      await authService.ownerUpdateEmployeeAccess({
+        userId: editTarget.id,
+        appRole: persistedRole,
+        storeId: persistedRole === 'owner' ? null : editStoreId,
+        updateStore: true,
+        canIron: effectiveCanIron,
+        homePermissions: permsPayload,
+        updatePermissions: true,
       });
-      toast.success(`Akses & penempatan cabang ${editTarget.full_name || editTarget.email} diperbarui.`);
+
+      toast.success(
+        `Akses, Rangkap Setrika & Otoritas Beranda ${editTarget.full_name || editTarget.email} diperbarui.`
+      );
       setEditTarget(null);
       queryClient.invalidateQueries({ queryKey: ['employees-list'] });
+      queryClient.invalidateQueries({ queryKey: ['ironing-staff-roster'] });
       void refetch();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal memperbarui akses karyawan');
@@ -486,6 +564,21 @@ export const EmployeesPage: React.FC = () => {
                         <Building2 className="h-3 w-3 text-blue-600" />
                         {branchLabel}
                       </Badge>
+                      {!isPureIroningRole(resolvedRole) && emp.can_iron && (
+                        <Badge className="bg-purple-100 text-purple-900 border border-purple-300 text-xs font-bold gap-1">
+                          <Sparkles className="h-3 w-3" />
+                          Rangkap Setrika
+                        </Badge>
+                      )}
+                      {(() => {
+                        const customCount = countCustomOverrides(resolvedRole, emp.home_permissions);
+                        return customCount > 0 ? (
+                          <Badge className="bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold gap-1">
+                            <SlidersHorizontal className="h-3 w-3" />
+                            Otoritas Kustom ({customCount})
+                          </Badge>
+                        ) : null;
+                      })()}
                     </div>
 
                     <div className="flex flex-wrap gap-2 pt-2 border-t">
@@ -497,8 +590,8 @@ export const EmployeesPage: React.FC = () => {
                         onClick={() => openEditAccess(emp)}
                         className="h-10 font-bold flex-1"
                       >
-                        <Building2 className="h-4 w-4 mr-1.5" />
-                        Ubah Role / Cabang
+                        <SlidersHorizontal className="h-4 w-4 mr-1.5" />
+                        Atur Akses & Otoritas
                       </Button>
                       <Button
                         type="button"
@@ -601,7 +694,11 @@ export const EmployeesPage: React.FC = () => {
               <Label className="font-bold">Peran / Role Akses *</Label>
               <Select
                 value={appRole}
-                onValueChange={(v) => setAppRole(v as ManagedEmployeeRole)}
+                onValueChange={(v) => {
+                  const next = v as ManagedEmployeeRole;
+                  setAppRole(next);
+                  setCreateCanIron(isPureIroningRole(next));
+                }}
               >
                 <SelectTrigger className="h-11">
                   <SelectValue />
@@ -618,6 +715,27 @@ export const EmployeesPage: React.FC = () => {
                 {ROLE_OPTIONS.find((r) => r.value === appRole)?.desc}
               </p>
             </div>
+
+            {appRole !== 'owner' && (
+              <div className="rounded-xl border border-purple-200 bg-purple-50/60 p-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-purple-950 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-purple-600" />
+                    Akses Rangkap Setrika
+                  </p>
+                  <p className="text-[11px] text-purple-900/80">
+                    {isPureIroningRole(appRole)
+                      ? 'Otomatis aktif & terkunci untuk peran Penyetrika.'
+                      : 'Aktifkan jika staf ini juga bertugas menyetrika di cabangnya.'}
+                  </p>
+                </div>
+                <Switch
+                  checked={isPureIroningRole(appRole) ? true : createCanIron}
+                  disabled={isPureIroningRole(appRole)}
+                  onCheckedChange={setCreateCanIron}
+                />
+              </div>
+            )}
 
             {appRole !== 'owner' ? (
               <div className="space-y-1.5">
@@ -709,51 +827,167 @@ export const EmployeesPage: React.FC = () => {
         </DialogContent>
       </Dialog>
 
-      {/* Edit Role & Branch Modal */}
+      {/* Edit Role, Branch, Rangkap Setrika & Otoritas Beranda Modal */}
       <Dialog open={!!editTarget} onOpenChange={(open) => !open && setEditTarget(null)}>
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-xl max-h-[92vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Ubah Role & Penempatan Cabang</DialogTitle>
+            <DialogTitle className="flex items-center gap-2 text-lg">
+              <SlidersHorizontal className="h-5 w-5 text-blue-600" />
+              Atur Akses & Otoritas Beranda
+            </DialogTitle>
             <DialogDescription>
-              {editTarget?.full_name || editTarget?.email}
+              <b>{editTarget?.full_name || editTarget?.email}</b> ({editTarget?.email})
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveEditAccess} className="space-y-4 py-1">
-            <div className="space-y-1.5">
-              <Label className="font-bold">Peran / Role</Label>
-              <Select
-                value={editRole}
-                onValueChange={(v) => setEditRole(v as ManagedEmployeeRole)}
-              >
-                <SelectTrigger className="h-11">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ROLE_OPTIONS.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            {editRole !== 'owner' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <Label className="font-bold">Penempatan Cabang</Label>
-                <Select value={editStoreId} onValueChange={setEditStoreId}>
+                <Label className="font-bold">Peran / Role</Label>
+                <Select
+                  value={editRole}
+                  onValueChange={(v) => handleEditRoleChange(v as ManagedEmployeeRole)}
+                >
                   <SelectTrigger className="h-11">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {branches.map((b) => (
-                      <SelectItem key={b.id} value={b.id}>
-                        {b.name} ({b.code})
+                    {ROLE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </div>
+              {editRole !== 'owner' && (
+                <div className="space-y-1.5">
+                  <Label className="font-bold">Penempatan Cabang</Label>
+                  <Select value={editStoreId} onValueChange={setEditStoreId}>
+                    <SelectTrigger className="h-11">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {branches.map((b) => (
+                        <SelectItem key={b.id} value={b.id}>
+                          {b.name} ({b.code})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
+            </div>
+
+            {editRole !== 'owner' && (
+              <div className="rounded-2xl border-2 border-slate-200 bg-slate-50/70 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900">
+                      Atur Otoritas Beranda & Rangkap Setrika
+                    </h4>
+                    <p className="text-xs text-slate-600">
+                      {editUseRoleDefaults
+                        ? 'Saat ini memakai pengaturan bawaan role.'
+                        : 'Menggunakan pengaturan otoritas kustom untuk akun ini.'}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleRestoreRoleDefaults}
+                    className="h-9 text-xs font-bold bg-white"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                    Kembalikan ke Bawaan Role
+                  </Button>
+                </div>
+
+                {/* Single source of truth: public.users.can_iron */}
+                <div className="rounded-xl border border-purple-200 bg-purple-50/80 p-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-purple-950 flex items-center gap-1.5">
+                      <Sparkles className="h-4 w-4 text-purple-600" />
+                      Rangkap Setrika (Menu /setrika)
+                      {isPureIroningRole(editRole) && (
+                        <Badge className="bg-purple-200 text-purple-950 text-[10px] gap-1">
+                          <Lock className="h-2.5 w-2.5" /> Terkunci
+                        </Badge>
+                      )}
+                    </p>
+                    <p className="text-[11px] text-purple-900/80 mt-0.5">
+                      {isPureIroningRole(editRole)
+                        ? 'Role Setrika otomatis selalu memiliki akses Antrean Setrika & Capaian Saya.'
+                        : 'Menambah menu Setrika (cabang sendiri) & masuk Rekap Kinerja Setrika tanpa menghapus menu Kasir/Manager.'}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={isPureIroningRole(editRole) ? true : editCanIron}
+                    disabled={isPureIroningRole(editRole)}
+                    onCheckedChange={setEditCanIron}
+                  />
+                </div>
+
+                {(editRole === 'kasir' || editRole === 'kepala_cabang') && (
+                  <>
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                        Panel & Aksi Beranda
+                      </p>
+                      <div className="space-y-2">
+                        {HOME_PERMISSION_ITEMS.filter((i) => i.group === 'header_actions').map(
+                          (item) => (
+                            <div
+                              key={item.key}
+                              className="rounded-xl border bg-white px-3 py-2.5 flex items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-900">{item.label}</p>
+                                <p className="text-[11px] text-slate-500">{item.description}</p>
+                              </div>
+                              <Switch
+                                checked={editHomePermissions[item.key]}
+                                onCheckedChange={(checked) => handleToggleHomePerm(item.key, checked)}
+                              />
+                            </div>
+                          )
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">
+                        Tab Daftar Kerja Beranda Kasir
+                      </p>
+                      <div className="space-y-2">
+                        {HOME_PERMISSION_ITEMS.filter((i) => i.group === 'home_tabs').map((item) => (
+                          <div
+                            key={item.key}
+                            className="rounded-xl border bg-white px-3 py-2.5 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-900">{item.label}</p>
+                              <p className="text-[11px] text-slate-500">{item.description}</p>
+                            </div>
+                            <Switch
+                              checked={editHomePermissions[item.key]}
+                              onCheckedChange={(checked) => handleToggleHomePerm(item.key, checked)}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {editRole === 'kepala_cabang' && (
+                      <p className="text-[11px] text-slate-600 bg-white border rounded-lg px-3 py-2">
+                        <b>Catatan Keamanan Manager:</b> Pengaturan ini hanya mengatur tampilan beranda cabang dan tidak membuka akses ke Laporan Keuangan lintas cabang milik Owner.
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
             )}
+
             <DialogFooter className="gap-2">
               <Button type="button" variant="outline" className="h-11" onClick={() => setEditTarget(null)}>
                 Batal

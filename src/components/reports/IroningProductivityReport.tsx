@@ -144,18 +144,25 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
     },
   });
 
-  // Load active penyetrika accounts for target branches so every active setrika staff
-  // automatically appears in Rekap Kinerja Setrika under their branch (even with 0 orders in period)
+  // Load active penyetrika & dual-role (can_iron = true) accounts for target branches
+  // so every eligible ironing staff automatically appears in Rekap Kinerja Setrika under their branch
   const { data: activeIroningStaff = [], refetch: refetchStaff } = useQuery({
     queryKey: ['ironing-staff-roster', mode, targetStoreIds],
     enabled: targetStoreIds.length > 0,
     queryFn: async (): Promise<
-      Array<{ id: string; full_name: string | null; email: string; app_role?: string | null; store_id: string | null }>
+      Array<{
+        id: string;
+        full_name: string | null;
+        email: string;
+        app_role?: string | null;
+        can_iron?: boolean | null;
+        store_id: string | null;
+      }>
     > => {
       try {
         const { data, error } = await supabase
           .from('users')
-          .select('id, full_name, email, app_role, store_id, is_active')
+          .select('id, full_name, email, app_role, can_iron, store_id, is_active')
           .in('store_id', targetStoreIds)
           .eq('is_active', true);
         if (error) return [];
@@ -164,12 +171,13 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
           full_name: string | null;
           email: string;
           app_role?: string | null;
+          can_iron?: boolean | null;
           store_id: string | null;
           is_active?: boolean;
         }>).filter(
           (u) =>
             u.is_active !== false &&
-            (u.app_role === 'setrika' || u.app_role === 'operator') &&
+            (u.app_role === 'setrika' || u.app_role === 'operator' || Boolean(u.can_iron)) &&
             !!u.store_id
         );
       } catch {

@@ -12,6 +12,7 @@ import { Calendar as CalendarComponent } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { useToast } from '@/hooks/use-toast';
 import { usePageTitle } from '@/hooks/usePageTitle';
+import { useAuth } from '@/contexts/AuthContext';
 import { 
   useExpenses, 
   useCreateExpense, 
@@ -93,6 +94,8 @@ const getDateRange = (preset: DateRangePreset) => {
 
 export const ExpensesPage = () => {
   usePageTitle('Pengeluaran');
+  const { appRole, homePermissions } = useAuth();
+  const canRecordExpense = appRole === 'owner' || homePermissions.can_record_expense;
 
   const [selectedPreset, setSelectedPreset] = useState<DateRangePreset>('1month');
   const [showCreateDialog, setShowCreateDialog] = useState(false);
@@ -123,6 +126,14 @@ export const ExpensesPage = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!editingExpense && !canRecordExpense) {
+      toast({
+        title: "Akses Ditolak",
+        description: "Owner menonaktifkan otoritas Catat Pengeluaran untuk akun Anda.",
+        variant: "destructive",
+      });
+      return;
+    }
     
     // Validation
     if (formData.amount <= 0) {

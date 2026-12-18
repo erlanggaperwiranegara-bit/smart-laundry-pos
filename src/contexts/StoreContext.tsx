@@ -18,6 +18,11 @@ export const useStore = () => {
 export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentStore, setCurrentStore] = useState<StoreWithOwnershipInfo | null>(null);
   const [userStores, setUserStores] = useState<StoreWithOwnershipInfo[]>([]);
+  const [archivedAssignedStore, setArchivedAssignedStore] = useState<{
+    store_id?: string;
+    store_name?: string;
+    archived_at?: string | null;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [isSwitching, setIsSwitching] = useState(false);
   const { toast } = useToast();
@@ -60,52 +65,58 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       setLoading(true);
-      const stores = await authService.getUserStores();
-
+      const stores = (await authService.getUserStores()) || [];
       setUserStores(stores);
 
-      // Try to restore previously selected store
+      // Prefer active stores for operational currentStore selection
+      const activeStores = stores.filter((s) => s.is_active !== false);
+      const operationalPool = activeStores.length > 0 ? activeStores : stores;
+
+      if (stores.length === 0 && user && user.role !== 'laundry_owner') {
+        const assignedStatus = await authService.getMyAssignedStoreStatus();
+        if (assignedStatus?.has_store && assignedStatus.is_active === false) {
+          setArchivedAssignedStore({
+            store_id: assignedStatus.store_id,
+            store_name: assignedStatus.store_name,
+            archived_at: assignedStatus.archived_at ?? null,
+          });
+        } else {
+          setArchivedAssignedStore(null);
+        }
+      } else {
+        setArchivedAssignedStore(null);
+      }
+
+      // Try to restore previously selected store (must be in operationalPool)
       const persistedStoreId = getPersistedStoreId();
       let targetStore: StoreWithOwnershipInfo | null = null;
 
       if (persistedStoreId) {
-        // Check if persisted store is still accessible
-        targetStore = stores.find(s => s.store_id === persistedStoreId) || null;
+        targetStore = operationalPool.find(s => s.store_id === persistedStoreId) || null;
         if (!targetStore) {
           persistStoreId(null);
         }
       }
 
       // Auto-select store based on priority:
-      // 1. Current store if still accessible
-      // 2. Persisted store if accessible
-      // 3. First available store
-      if (stores.length > 0) {
+      // 1. Current store if still active & accessible
+      // 2. Persisted store if active & accessible
+      // 3. First available active store
+      if (operationalPool.length > 0) {
         setCurrentStore(currentStoreState => {
-          // Priority 1: Keep current store if it's still in the list. Use the
-          // freshly fetched record (not the stale state) so edits to the store's
-          // name/address/phone are reflected everywhere after a refresh.
           const refreshedCurrent = currentStoreState
-            ? stores.find(s => s.store_id === currentStoreState.store_id)
+            ? operationalPool.find(s => s.store_id === currentStoreState.store_id)
             : undefined;
           if (refreshedCurrent) {
             return refreshedCurrent;
           }
           
-          // Priority 2: Use persisted store if available
           if (targetStore) {
             return targetStore;
           }
           
-          // Priority 3: Select first available store only if no current store
-          if (!currentStoreState) {
-            persistStoreId(stores[0].store_id);
-            return stores[0];
-          }
-          
-          // If current store is no longer accessible, keep the current state
-          // instead of auto-switching to first store
-          return currentStoreState;
+          persistStoreId(operationalPool[0].store_id);
+          return operationalPool[0];
         });
       } else {
         // No stores available
@@ -179,6 +190,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // User is signed out, reset store context
       setCurrentStore(null);
       setUserStores([]);
+      setArchivedAssignedStore(null);
       setLoading(false);
       persistStoreId(null); // Clear persisted store on logout
     }
@@ -188,6 +200,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const value: StoreContextType = {
     currentStore,
     userStores,
+    archivedAssignedStore,
     isOwner,
     loading,
     switchStore,

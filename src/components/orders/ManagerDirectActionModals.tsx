@@ -617,6 +617,7 @@ interface IroningStaffOption {
   full_name: string | null;
   email: string;
   app_role?: string | null;
+  can_iron?: boolean | null;
   store_id: string | null;
   is_active: boolean;
 }
@@ -643,12 +644,12 @@ export const ManagerReassignIroningModal: React.FC<ReassignIroningModalProps> = 
       try {
         const { data } = await supabase
           .from('users')
-          .select('id, full_name, email, app_role, store_id, is_active')
+          .select('id, full_name, email, app_role, can_iron, store_id, is_active')
           .eq('store_id', order.store_id)
           .eq('is_active', true);
 
         const eligible = ((data || []) as unknown as IroningStaffOption[]).filter(
-          (u) => u.app_role === 'setrika' || u.app_role === 'operator'
+          (u) => u.app_role === 'setrika' || u.app_role === 'operator' || Boolean(u.can_iron)
         );
         setStaffList(eligible);
         const defaultTarget =
@@ -708,12 +709,21 @@ export const ManagerReassignIroningModal: React.FC<ReassignIroningModalProps> = 
                   <SelectValue placeholder="Pilih penyetrika..." />
                 </SelectTrigger>
                 <SelectContent>
-                  {staffList.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {s.full_name || s.email}
-                      {s.id === order.ironing_staff_id ? ' (Saat ini)' : ''}
-                    </SelectItem>
-                  ))}
+                  {staffList.map((s) => {
+                    const roleTag =
+                      s.app_role === 'setrika' || s.app_role === 'operator'
+                        ? ''
+                        : s.app_role === 'manager' || s.app_role === 'kepala_cabang'
+                          ? ' • Manager (Rangkap Setrika)'
+                          : ' • Kasir (Rangkap Setrika)';
+                    return (
+                      <SelectItem key={s.id} value={s.id}>
+                        {s.full_name || s.email}
+                        {roleTag}
+                        {s.id === order.ironing_staff_id ? ' (Saat ini)' : ''}
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
             )}

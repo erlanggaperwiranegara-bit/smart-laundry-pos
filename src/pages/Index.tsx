@@ -2,11 +2,31 @@ import { LaundryPro88POS } from '@/components/pos/LaundryPro88POS';
 import { usePageTitle } from '@/hooks/usePageTitle';
 import { useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
-import { History } from 'lucide-react';
+import { Card, CardContent } from '@/components/ui/card';
+import { useAuth } from '@/contexts/AuthContext';
+import { History, ShieldAlert } from 'lucide-react';
 
 const Index = () => {
   usePageTitle('Kasir & Order Baru - Laundry Pro 88');
   const navigate = useNavigate();
+  const { appRole, homePermissions } = useAuth();
+
+  if (appRole !== 'owner' && !homePermissions.can_create_order) {
+    return (
+      <Card className="max-w-lg mx-auto mt-8 border-amber-300 bg-amber-50/70 rounded-2xl">
+        <CardContent className="p-6 text-center space-y-3">
+          <ShieldAlert className="h-10 w-10 text-amber-600 mx-auto" />
+          <h2 className="text-lg font-black text-slate-900">Akses Input Pesanan Dinonaktifkan</h2>
+          <p className="text-sm text-slate-600">
+            Owner menonaktifkan otoritas <b>Tambah Pesanan Baru</b> untuk akun Anda. Silakan kembali ke Beranda.
+          </p>
+          <Button type="button" onClick={() => navigate('/home')} className="h-11 font-bold">
+            Kembali ke Beranda
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
   return (
     <div className="space-y-4 sm:space-y-6">

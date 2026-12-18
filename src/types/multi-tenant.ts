@@ -56,6 +56,7 @@ export interface StoreWithOwnershipInfo {
 export interface StoreContextType {
   currentStore: StoreWithOwnershipInfo | null;
   userStores: StoreWithOwnershipInfo[];
+  archivedAssignedStore: { store_id?: string; store_name?: string; archived_at?: string | null } | null;
   isOwner: boolean;
   loading: boolean;
   switchStore: (storeId: string) => void;

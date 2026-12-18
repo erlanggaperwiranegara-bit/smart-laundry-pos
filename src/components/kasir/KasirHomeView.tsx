@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
@@ -12,12 +12,15 @@ import {
   MapPin,
   MessageCircle,
   PackageCheck,
+  Phone,
   Plus,
   Printer,
   QrCode,
   Receipt,
   Search,
   Shirt,
+  Sparkles,
+  UserCheck,
   Waves,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -45,6 +48,7 @@ import {
 import { OrderOutputActionsDialog } from '@/components/pos/OrderOutputActionsDialog';
 import {
   STATUS_META,
+  buildIroningWAMessage,
   buildReadyPickupWAMessage,
   buildWashingWAMessage,
   buildWhatsAppUrl,
@@ -61,21 +65,28 @@ import {
   type LaundryOrder88,
   type PaymentMethod88,
 } from '@/types/laundryPro88';
-
-type KasirTab = 'washer_dryer' | 'ready_rack' | 'attention';
+import { getAllowedKasirTabs, type KasirHomeTab } from '@/utils/homePermissions';
 
 const NEAR_DEADLINE_MS = 6 * 3600 * 1000;
 
 export const KasirHomeView: React.FC = () => {
-  const { user, clockInAt, signOut } = useAuth();
+  const { user, canIron, homePermissions, clockInAt, signOut } = useAuth();
   const { currentStore } = useStore();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
-  const [activeTab, setActiveTab] = useState<KasirTab>('washer_dryer');
+  const allowedTabs = useMemo(() => getAllowedKasirTabs(homePermissions), [homePermissions]);
+  const [activeTab, setActiveTab] = useState<KasirHomeTab>(() => allowedTabs[0] || 'washer_dryer');
   const [showCloseShift, setShowCloseShift] = useState(false);
   const [showQuickPickup, setShowQuickPickup] = useState(false);
   const [showExpenseModal, setShowExpenseModal] = useState(false);
+
+  // Keep activeTab always synced to the first allowed tab if Owner disables a tab
+  useEffect(() => {
+    if (allowedTabs.length > 0 && !allowedTabs.includes(activeTab)) {
+      setActiveTab(allowedTabs[0]);
+    }
+  }, [allowedTabs, activeTab]);
 
   // Action modal states
   const [washerOrder, setWasherOrder] = useState<LaundryOrder88 | null>(null);
@@ -109,6 +120,7 @@ export const KasirHomeView: React.FC = () => {
   const { data: orders = [], refetch: refetchOrders } = useQuery({
     queryKey: ['orders', 'kasir-home', storeId],
     enabled: !!storeId,
+    refetchInterval: 15000,
     queryFn: async (): Promise<LaundryOrder88[]> => {
       const { data, error } = await supabase
         .from('orders')
@@ -120,6 +132,36 @@ export const KasirHomeView: React.FC = () => {
       return (data || []) as unknown as LaundryOrder88[];
     },
   });
+
+  // Realtime subscription on public.orders for this branch so orders claimed/finished
+  // by setrika staff (or dual-role staff) immediately appear/move without manual reload.
+  useEffect(() => {
+    if (!storeId || typeof (supabase as any).channel !== 'function') return;
+    const channel = (supabase as any)
+      .channel(`kasir-orders-${storeId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'orders',
+          filter: `store_id=eq.${storeId}`,
+        },
+        () => {
+          void queryClient.invalidateQueries({ queryKey: ['orders', 'kasir-home', storeId] });
+          void refetchOrders();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      try {
+        void (supabase as any).removeChannel?.(channel);
+      } catch {
+        // ignore channel cleanup errors
+      }
+    };
+  }, [storeId, queryClient, refetchOrders]);
 
   const refreshAll = () => {
     invalidateRevenue();
@@ -140,6 +182,18 @@ export const KasirHomeView: React.FC = () => {
   // Filtered tab datasets
   const washerDryerOrders = useMemo(
     () => orders.filter((o) => ['in_queue', 'washer'].includes(o.execution_status)),
+    [orders]
+  );
+
+  const ironingProgressOrders = useMemo(
+    () =>
+      orders
+        .filter((o) => o.execution_status === 'ironing')
+        .sort((a, b) => {
+          const aTime = a.ironing_started_at ? new Date(a.ironing_started_at).getTime() : 0;
+          const bTime = b.ironing_started_at ? new Date(b.ironing_started_at).getTime() : 0;
+          return bTime - aTime;
+        }),
     [orders]
   );
 
@@ -167,9 +221,11 @@ export const KasirHomeView: React.FC = () => {
   const displayedOrders =
     activeTab === 'washer_dryer'
       ? washerDryerOrders
-      : activeTab === 'ready_rack'
-        ? readyRackOrders
-        : attentionOrders;
+      : activeTab === 'ironing_progress'
+        ? ironingProgressOrders
+        : activeTab === 'ready_rack'
+          ? readyRackOrders
+          : attentionOrders;
 
   // Handlers
   const handleStartWasher = async (order: LaundryOrder88, washerPcs: number) => {
@@ -215,6 +271,23 @@ export const KasirHomeView: React.FC = () => {
     toast.success(
       `${getOrderDisplayCode(order)} cocok (${dryerPcs} pcs) → Keranjang Bersih (siap diteruskan ke Setrika)!`
     );
+  };
+
+  const handleSendIroningWA = async (order: LaundryOrder88) => {
+    const msg = buildIroningWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
+    const sentAt = new Date().toISOString();
+    try {
+      await updateOrder(order, {
+        wa_ironing_sent: true,
+        ironing_wa_sent_at: sentAt,
+      });
+      toast.success(
+        `WA "Sedang Disetrika" dibuka untuk ${order.customer_name} (Tercatat ${formatTimeID(sentAt)})`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan status WA Terkirim');
+    }
   };
 
   const handleSendReadyWA = async (order: LaundryOrder88) => {
@@ -312,24 +385,38 @@ export const KasirHomeView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setShowExpenseModal(true)}
-              className="h-12 px-4 text-sm font-bold border-rose-300 text-rose-800 bg-rose-50/70 hover:bg-rose-100 rounded-xl"
-            >
-              <Receipt className="h-5 w-5 mr-2" />
-              Catat Pengeluaran
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setShowCloseShift(true)}
-              className="h-12 px-4 text-sm font-bold border-blue-300 text-blue-800 bg-blue-50/70 hover:bg-blue-100 rounded-xl"
-            >
-              <ClipboardCheck className="h-5 w-5 mr-2" />
-              Tutup Shift / Cek Laci
-            </Button>
+            {canIron && (
+              <Button
+                type="button"
+                onClick={() => navigate('/setrika')}
+                className="h-12 px-4 text-sm font-extrabold bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-sm"
+              >
+                <Sparkles className="h-5 w-5 mr-2" />
+                Setrika
+              </Button>
+            )}
+            {homePermissions.can_record_expense && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowExpenseModal(true)}
+                className="h-12 px-4 text-sm font-bold border-rose-300 text-rose-800 bg-rose-50/70 hover:bg-rose-100 rounded-xl"
+              >
+                <Receipt className="h-5 w-5 mr-2" />
+                Catat Pengeluaran
+              </Button>
+            )}
+            {homePermissions.can_close_shift && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowCloseShift(true)}
+                className="h-12 px-4 text-sm font-bold border-blue-300 text-blue-800 bg-blue-50/70 hover:bg-blue-100 rounded-xl"
+              >
+                <ClipboardCheck className="h-5 w-5 mr-2" />
+                Tutup Shift / Cek Laci
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -344,6 +431,7 @@ export const KasirHomeView: React.FC = () => {
       </Card>
 
       {/* b. KARTU PENDAPATAN MASUK HARI INI (AUTO-UPDATE REAL-TIME) */}
+      {homePermissions.show_daily_revenue && (
       <Card className="border-emerald-200 shadow-md rounded-2xl overflow-hidden bg-white">
         <CardContent className="p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -427,72 +515,155 @@ export const KasirHomeView: React.FC = () => {
           </div>
         </CardContent>
       </Card>
+      )}
 
       {/* c. 2 TOMBOL UTAMA BERUKURAN BESAR */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        <Button
-          type="button"
-          onClick={() => navigate('/pos')}
-          className="h-20 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white shadow-md text-lg sm:text-xl font-black flex items-center justify-center gap-3 active:scale-[0.99]"
-        >
-          <Plus className="h-7 w-7 stroke-[3]" />
-          <span>+ Tambah Pesanan Baru</span>
-        </Button>
+      {(homePermissions.can_create_order || homePermissions.can_pickup_order) && (
+      <div
+        className={`grid grid-cols-1 gap-3.5 ${
+          homePermissions.can_create_order && homePermissions.can_pickup_order ? 'sm:grid-cols-2' : ''
+        }`}
+      >
+        {homePermissions.can_create_order && (
+          <Button
+            type="button"
+            onClick={() => navigate('/pos')}
+            className="h-20 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white shadow-md text-lg sm:text-xl font-black flex items-center justify-center gap-3 active:scale-[0.99]"
+          >
+            <Plus className="h-7 w-7 stroke-[3]" />
+            <span>+ Tambah Pesanan Baru</span>
+          </Button>
+        )}
 
-        <Button
-          type="button"
-          onClick={() => setShowQuickPickup(true)}
-          className="h-20 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-md text-lg sm:text-xl font-black flex items-center justify-center gap-3 active:scale-[0.99]"
-        >
-          <Search className="h-7 w-7 stroke-[2.5]" />
-          <span>Pengambilan Laundry</span>
-        </Button>
+        {homePermissions.can_pickup_order && (
+          <Button
+            type="button"
+            onClick={() => setShowQuickPickup(true)}
+            className="h-20 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-md text-lg sm:text-xl font-black flex items-center justify-center gap-3 active:scale-[0.99]"
+          >
+            <Search className="h-7 w-7 stroke-[2.5]" />
+            <span>Pengambilan Laundry</span>
+          </Button>
+        )}
       </div>
+      )}
 
-      {/* d. DAFTAR KERJA RINGKAS (3 TAB CEPAT) */}
+      {/* d. DAFTAR KERJA RINGKAS (TAB CEPAT SESUAI OTORITAS) */}
+      {allowedTabs.length > 0 ? (
       <Card className="border-slate-200 shadow-sm rounded-2xl bg-white">
         <CardContent className="p-4 sm:p-5 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveTab('washer_dryer')}
-              className={`min-h-[54px] rounded-xl border-2 px-4 py-2.5 text-sm sm:text-base font-extrabold flex items-center justify-center gap-2 transition-all ${
-                activeTab === 'washer_dryer'
-                  ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
-                  : 'bg-blue-50/50 text-blue-900 border-blue-200 hover:bg-blue-50'
-              }`}
-            >
-              <Waves className="h-5 w-5" />
-              <span>Masuk Washer & Dryer ({washerDryerOrders.length})</span>
-            </button>
+          <div
+            className={`grid grid-cols-1 gap-2 ${
+              allowedTabs.length >= 4
+                ? 'sm:grid-cols-2 lg:grid-cols-4'
+                : allowedTabs.length === 3
+                  ? 'sm:grid-cols-3'
+                  : allowedTabs.length === 2
+                    ? 'sm:grid-cols-2'
+                    : ''
+            }`}
+          >
+            {homePermissions.show_tab_washer_dryer && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('washer_dryer')}
+                className={`min-h-[54px] rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+                  activeTab === 'washer_dryer'
+                    ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
+                    : 'bg-blue-50/50 text-blue-900 border-blue-200 hover:bg-blue-50'
+                }`}
+              >
+                <Waves className="h-5 w-5 shrink-0" />
+                <span>Masuk Washer & Dryer</span>
+                <Badge
+                  className={
+                    activeTab === 'washer_dryer'
+                      ? 'bg-white text-blue-700 font-black'
+                      : 'bg-blue-100 text-blue-800 font-black'
+                  }
+                >
+                  {washerDryerOrders.length}
+                </Badge>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('ready_rack')}
-              className={`min-h-[54px] rounded-xl border-2 px-4 py-2.5 text-sm sm:text-base font-extrabold flex items-center justify-center gap-2 transition-all ${
-                activeTab === 'ready_rack'
-                  ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
-                  : 'bg-emerald-50/50 text-emerald-900 border-emerald-200 hover:bg-emerald-50'
-              }`}
-            >
-              <PackageCheck className="h-5 w-5" />
-              <span>Siap Diambil di Rak ({readyRackOrders.length})</span>
-            </button>
+            {homePermissions.show_tab_ironing_progress && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('ironing_progress')}
+                className={`min-h-[54px] rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+                  activeTab === 'ironing_progress'
+                    ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
+                    : ironingProgressOrders.length > 0
+                      ? 'bg-purple-50 text-purple-900 border-purple-300 hover:bg-purple-100'
+                      : 'bg-purple-50/40 text-purple-900 border-purple-200 hover:bg-purple-50'
+                }`}
+              >
+                <Sparkles className="h-5 w-5 shrink-0" />
+                <span>Sedang Disetrika</span>
+                <Badge
+                  className={
+                    activeTab === 'ironing_progress'
+                      ? 'bg-white text-purple-700 font-black'
+                      : 'bg-purple-200 text-purple-900 font-black'
+                  }
+                >
+                  {ironingProgressOrders.length}
+                </Badge>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('attention')}
-              className={`min-h-[54px] rounded-xl border-2 px-4 py-2.5 text-sm sm:text-base font-extrabold flex items-center justify-center gap-2 transition-all ${
-                activeTab === 'attention'
-                  ? 'bg-red-600 text-white border-red-700 shadow-sm'
-                  : attentionOrders.length > 0
-                    ? 'bg-red-50 text-red-800 border-red-300 hover:bg-red-100'
-                    : 'bg-slate-50 text-slate-700 border-slate-200'
-              }`}
-            >
-              <AlertTriangle className="h-5 w-5" />
-              <span>Tertahan / Perhatian ({attentionOrders.length})</span>
-            </button>
+            {homePermissions.show_tab_ready_rack && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('ready_rack')}
+                className={`min-h-[54px] rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+                  activeTab === 'ready_rack'
+                    ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
+                    : 'bg-emerald-50/50 text-emerald-900 border-emerald-200 hover:bg-emerald-50'
+                }`}
+              >
+                <PackageCheck className="h-5 w-5 shrink-0" />
+                <span>Siap Diambil di Rak</span>
+                <Badge
+                  className={
+                    activeTab === 'ready_rack'
+                      ? 'bg-white text-emerald-700 font-black'
+                      : 'bg-emerald-100 text-emerald-800 font-black'
+                  }
+                >
+                  {readyRackOrders.length}
+                </Badge>
+              </button>
+            )}
+
+            {homePermissions.show_tab_hold && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('attention')}
+                className={`min-h-[54px] rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+                  activeTab === 'attention'
+                    ? 'bg-red-600 text-white border-red-700 shadow-sm'
+                    : attentionOrders.length > 0
+                      ? 'bg-red-50 text-red-800 border-red-300 hover:bg-red-100'
+                      : 'bg-slate-50 text-slate-700 border-slate-200'
+                }`}
+              >
+                <AlertTriangle className="h-5 w-5 shrink-0" />
+                <span>Tertahan / Perhatian</span>
+                <Badge
+                  className={
+                    activeTab === 'attention'
+                      ? 'bg-white text-red-700 font-black'
+                      : attentionOrders.length > 0
+                        ? 'bg-red-200 text-red-900 font-black'
+                        : 'bg-slate-200 text-slate-700 font-black'
+                  }
+                >
+                  {attentionOrders.length}
+                </Badge>
+              </button>
+            )}
           </div>
 
           {/* Order Cards List */}
@@ -580,6 +751,31 @@ export const KasirHomeView: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* Ironing Executor Info Banner (shown in Sedang Disetrika & whenever execution_status === 'ironing') */}
+                    {order.execution_status === 'ironing' && (
+                      <div className="rounded-xl border border-purple-200 bg-purple-50/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-purple-950">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <span className="inline-flex items-center gap-1.5 font-extrabold">
+                            <UserCheck className="h-4 w-4 text-purple-700" />
+                            Penyetrika: {order.ironing_staff_name || 'Penyetrika'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-purple-800 font-semibold">
+                            <Clock className="h-3.5 w-3.5" />
+                            Mulai: {order.ironing_started_at ? formatTimeID(order.ironing_started_at) : '-'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-slate-700 font-semibold">
+                            <Phone className="h-3.5 w-3.5 text-slate-500" />
+                            WA: {order.customer_phone}
+                          </span>
+                        </div>
+                        {(order.wa_ironing_sent || order.ironing_wa_sent_at) && (
+                          <Badge className="bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold text-xs">
+                            ✓ WA Terkirim{order.ironing_wa_sent_at ? ` • ${formatTimeID(order.ironing_wa_sent_at)}` : ''}
+                          </Badge>
+                        )}
+                      </div>
+                    )}
+
                     {/* Mismatch warning */}
                     {order.execution_status === 'held_mismatch' && order.mismatch_note && (
                       <div className="rounded-xl border-2 border-red-400 bg-red-100 p-3 text-sm text-red-900 font-semibold flex flex-wrap items-center justify-between gap-2">
@@ -646,6 +842,24 @@ export const KasirHomeView: React.FC = () => {
                           </>
                         )}
 
+                        {order.execution_status === 'ironing' && (
+                          <Button
+                            type="button"
+                            onClick={() => void handleSendIroningWA(order)}
+                            variant={order.wa_ironing_sent || order.ironing_wa_sent_at ? 'outline' : 'default'}
+                            className={`h-12 px-4 text-sm font-bold rounded-xl ${
+                              order.wa_ironing_sent || order.ironing_wa_sent_at
+                                ? 'border-emerald-400 text-emerald-800 bg-emerald-50/50 hover:bg-emerald-100'
+                                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                            }`}
+                          >
+                            <MessageCircle className="h-5 w-5 mr-2" />
+                            {order.wa_ironing_sent || order.ironing_wa_sent_at
+                              ? `Kirim Ulang WA (Terkirim${order.ironing_wa_sent_at ? ` ${formatTimeID(order.ironing_wa_sent_at)}` : ''})`
+                              : 'Kirim WA'}
+                          </Button>
+                        )}
+
                         {order.execution_status === 'ready_for_pickup' && (
                           <>
                             <Button
@@ -693,8 +907,16 @@ export const KasirHomeView: React.FC = () => {
           )}
         </CardContent>
       </Card>
+      ) : (
+        <Card className="border-slate-200 rounded-2xl bg-white">
+          <CardContent className="py-10 text-center text-sm text-slate-500">
+            Tab antrean beranda dinonaktifkan oleh Owner untuk akun ini.
+          </CardContent>
+        </Card>
+      )}
 
       {/* Modals */}
+      {homePermissions.can_close_shift && (
       <CloseShiftModal
         open={showCloseShift}
         onOpenChange={setShowCloseShift}
@@ -705,7 +927,9 @@ export const KasirHomeView: React.FC = () => {
         revenue={revenue}
         ownerWhatsapp={currentStore?.store_owner_whatsapp}
       />
+      )}
 
+      {homePermissions.can_record_expense && (
       <KasirExpenseModal
         open={showExpenseModal}
         onOpenChange={setShowExpenseModal}
@@ -715,12 +939,15 @@ export const KasirHomeView: React.FC = () => {
         cashierName={cashierName}
         onExpenseAdded={refreshAll}
       />
+      )}
+      {homePermissions.can_pickup_order && (
       <QuickPickupModal
         open={showQuickPickup}
         onOpenChange={setShowQuickPickup}
         orders={orders}
         onSelectForHandover={(o) => setHandoverOrder(o)}
       />
+      )}
       <StartWasherModal
         open={!!washerOrder}
         onOpenChange={(o) => !o && setWasherOrder(null)}
