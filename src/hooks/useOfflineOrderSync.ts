@@ -111,6 +111,10 @@ async function processQueuedOrder(
   let pointsEarned = 0;
 
   try {
+    if (!record.storeId) {
+      throw new PermanentSyncError('Missing store_id on queued offline order');
+    }
+
     if (step === 'orders') {
       const { error } = await supabase.from('orders').insert({
         id: record.id,
@@ -140,6 +144,7 @@ async function processQueuedOrder(
             .from('orders')
             .select('id, store_id')
             .eq('id', record.id)
+            .eq('store_id', record.storeId)
             .maybeSingle();
           if (!existing || existing.store_id !== record.storeId) {
             throw new PermanentSyncError('Order id collision with an unrelated order', error.code);
@@ -159,6 +164,7 @@ async function processQueuedOrder(
         .from('order_items')
         .select('id')
         .eq('order_id', record.id)
+        .eq('store_id', record.storeId)
         .limit(1);
 
       if (existingError) {
@@ -168,6 +174,7 @@ async function processQueuedOrder(
       if (!existingItems || existingItems.length === 0) {
         const orderItems = record.payload.items.map((item) => ({
           order_id: record.id,
+          store_id: record.storeId,
           service_name: item.service_name,
           service_price: item.service_price,
           quantity: Math.ceil(item.quantity),

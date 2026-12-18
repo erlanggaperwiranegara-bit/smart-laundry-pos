@@ -29,6 +29,9 @@ import { PWAManagementPage } from "./pages/PWAManagementPage";
 import { CustomersPage } from "./pages/CustomersPage";
 import { WhatsAppBroadcastPage } from "./pages/WhatsAppBroadcastPage";
 import { RevenueReportPage } from "./pages/RevenueReportPage";
+import { EmployeesPage } from "./pages/EmployeesPage";
+import { WarehousePage } from "./pages/WarehousePage";
+import { IroningPerformancePage } from "./pages/IroningPerformancePage";
 
 // Mounted once for the app's lifetime: wires the unified offline-sync
 // trigger set (online event, focus/visibility, foreground poll) so queued
@@ -116,9 +119,33 @@ const App = () => (
                   path="/services" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute>
+                      <OwnerRoute allowManager>
                         <AppLayout>
                           <ServiceManagement />
+                        </AppLayout>
+                      </OwnerRoute>
+                    </ProtectedRoute>
+                  } 
+                />
+                <Route 
+                  path="/warehouse" 
+                  element={
+                    <ProtectedRoute>
+                      <OwnerRoute allowManager>
+                        <AppLayout>
+                          <WarehousePage />
+                        </AppLayout>
+                      </OwnerRoute>
+                    </ProtectedRoute>
+                  } 
+                />
+                <Route 
+                  path="/ironing-performance" 
+                  element={
+                    <ProtectedRoute>
+                      <OwnerRoute allowManager>
+                        <AppLayout>
+                          <IroningPerformancePage />
                         </AppLayout>
                       </OwnerRoute>
                     </ProtectedRoute>
@@ -155,6 +182,18 @@ const App = () => (
                       <OwnerRoute>
                         <AppLayout>
                           <RevenueReportPage />
+                        </AppLayout>
+                      </OwnerRoute>
+                    </ProtectedRoute>
+                  } 
+                />
+                <Route 
+                  path="/employees" 
+                  element={
+                    <ProtectedRoute>
+                      <OwnerRoute>
+                        <AppLayout>
+                          <EmployeesPage />
                         </AppLayout>
                       </OwnerRoute>
                     </ProtectedRoute>

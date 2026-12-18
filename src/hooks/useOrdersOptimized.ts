@@ -10,6 +10,7 @@ export interface UnitItem {
 }
 
 interface OrderItem {
+  store_id?: string;
   service_name: string;
   service_price: number;
   quantity: number;
@@ -129,6 +130,7 @@ export const useOrdersInfinite = (filters?: OrderFilters) => {
             )
           `, { count: 'exact' })
           .eq('store_id', currentStore.store_id)
+          .eq('order_items.store_id', currentStore.store_id)
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to);
@@ -296,6 +298,7 @@ export const useCreateOrder = () => {
       // Create order items
       const orderItems = orderData.items.map(item => ({
         order_id: order.id,
+        store_id: currentStore.store_id,
         service_name: item.service_name,
         service_price: item.service_price,
         quantity: Math.ceil(item.quantity),
@@ -337,6 +340,7 @@ export const useCreateOrder = () => {
 export const useUpdatePaymentStatus = () => {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { currentStore } = useStore();
 
   return useMutation({
     mutationFn: async ({ 
@@ -354,6 +358,10 @@ export const useUpdatePaymentStatus = () => {
       paymentNotes?: string;
       cashReceived?: number;
     }) => {
+      if (!currentStore?.store_id) {
+        throw new Error('No store selected');
+      }
+
       const { error } = await supabase
         .from('orders')
         .update({
@@ -363,7 +371,8 @@ export const useUpdatePaymentStatus = () => {
           payment_notes: paymentNotes,
           cash_received: cashReceived,
         })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('store_id', currentStore.store_id);
 
       if (error) throw error;
     },
@@ -389,6 +398,7 @@ export const useUpdatePaymentStatus = () => {
 export const useUpdateExecutionStatus = () => {
   const queryClient = useQueryClient();
   const { toast } = useToast();
+  const { currentStore } = useStore();
 
   return useMutation({
     mutationFn: async ({
@@ -400,13 +410,18 @@ export const useUpdateExecutionStatus = () => {
       executionStatus: string;
       executionNotes?: string;
     }) => {
+      if (!currentStore?.store_id) {
+        throw new Error('No store selected');
+      }
+
       const { error } = await supabase
         .from('orders')
         .update({
           execution_status: executionStatus,
           execution_notes: executionNotes,
         })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('store_id', currentStore.store_id);
 
       if (error) throw error;
     },
@@ -456,6 +471,7 @@ export const useOrdersByCustomer = (customerPhone: string) => {
         `)
         .eq('customer_phone', customerPhone)
         .eq('store_id', currentStore.store_id)
+        .eq('order_items.store_id', currentStore.store_id)
         .order('created_at', { ascending: false });
 
       if (error) throw error;

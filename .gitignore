@@ -38,3 +38,4 @@ research/
 # regenerates this fresh from the web build via `cap add android` on every run.
 android/
 ios/
+backups/

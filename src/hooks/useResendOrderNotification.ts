@@ -28,6 +28,10 @@ export const useResendOrderNotification = () => {
     setIsResending(true);
     
     try {
+      if (!currentStore?.store_id) {
+        throw new Error('No store selected');
+      }
+
       // Fetch complete order details with order items
       const { data: order, error: orderError } = await supabase
         .from('orders')
@@ -43,6 +47,8 @@ export const useResendOrderNotification = () => {
           )
         `)
         .eq('id', orderId)
+        .eq('store_id', currentStore.store_id)
+        .eq('order_items.store_id', currentStore.store_id)
         .single();
 
       if (orderError || !order) {

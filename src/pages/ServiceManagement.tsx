@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Edit2, Trash2, DollarSign, Settings, AlertCircle, ChevronRight, Scale, Package } from 'lucide-react';
+import { Plus, Edit2, Trash2, DollarSign, Settings, AlertCircle, ChevronRight, Scale, Package, Upload, Building2, Search, FolderCog } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { supabase } from '@/integrations/supabase/client';
+import { useStore } from '@/contexts/StoreContext';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -17,12 +20,29 @@ import { useIsMobile } from '@/hooks/use-mobile';
 import { useServices, useCreateService, useUpdateService, useDeleteService, useSeedDefaultServices, ServiceFormData as ServiceFormType, ServiceData } from '@/hooks/useServices';
 import { SectionLoading } from '@/components/ui/loading-spinner';
 import { MobilePageHeader } from '@/components/layout/MobilePageHeader';
+import { ImportServicesExcelModal } from '@/components/services/ImportServicesExcelModal';
+import { ManageServiceCategoriesModal } from '@/components/services/ManageServiceCategoriesModal';
+import { useCreateServiceCategory, useServiceCategories } from '@/hooks/useServiceCategories';
+import { useAuth } from '@/contexts/AuthContext';
+import {
+  getBranchCodeByStore,
+  isOwnerRole,
+} from '@/types/laundryPro88';
+import { parsePackageWeightKgFromName } from '@/utils/ironingProductivity';
+import {
+  findCategoryByName,
+  isDuplicateCategoryName,
+  mapCategoryNameToLegacyEnum,
+  normalizeCategoryKey,
+  resolveDynamicServiceCategoryName,
+} from '@/utils/serviceCategories';
 import { cn } from '@/lib/utils';
 
 interface ServiceFormData {
   name: string;
   description: string;
   category: 'wash' | 'dry' | 'special' | 'ironing' | 'folding' | 'detergent' | 'perfume' | 'softener' | 'other_goods';
+  category_name: string;
   item_type?: 'service' | 'product';
   unit_price: number;
   kilo_price: number;
@@ -36,6 +56,7 @@ const initialFormData: ServiceFormData = {
   name: '',
   description: '',
   category: 'wash',
+  category_name: 'Kiloan',
   item_type: 'service',
   unit_price: 0,
   kilo_price: 0,
@@ -49,15 +70,30 @@ const ServiceManagement = () => {
   usePageTitle('Manajemen Layanan');
 
   const navigate = useNavigate();
+  const { appRole } = useAuth();
+  const { currentStore, userStores, switchStore } = useStore();
+  const queryClient = useQueryClient();
+  const isOwnerOnly = isOwnerRole(appRole);
   const isMobile = useIsMobile();
   const FormDialog = isMobile ? Drawer : Dialog;
   const FormDialogContent = isMobile ? DrawerContent : DialogContent;
   const FormDialogHeader = isMobile ? DrawerHeader : DialogHeader;
   const FormDialogTitle = isMobile ? DrawerTitle : DialogTitle;
   const [showCreateDialog, setShowCreateDialog] = useState(false);
+  const [showImportExcel, setShowImportExcel] = useState(false);
+  const [showManageCategories, setShowManageCategories] = useState(false);
+  const [showQuickAddCat, setShowQuickAddCat] = useState(false);
+  const [quickCatName, setQuickCatName] = useState('');
+  const [quickCatIsProduct, setQuickCatIsProduct] = useState(false);
   const [editingService, setEditingService] = useState<any>(null);
   const [formData, setFormData] = useState<ServiceFormData>(initialFormData);
+  const [activeCategoryTab, setActiveCategoryTab] = useState<string>('ALL');
+  const [serviceSearch, setServiceSearch] = useState('');
   const { toast } = useToast();
+
+  // Dynamic master categories (shared across 4 branches, ordered by sort_order)
+  const { categories: allCategories, activeCategories } = useServiceCategories();
+  const createCategoryMutation = useCreateServiceCategory();
 
   // Use hooks to fetch and manage services
   const { data: services = [], isLoading: loading, error } = useServices();
@@ -65,6 +101,71 @@ const ServiceManagement = () => {
   const updateServiceMutation = useUpdateService();
   const deleteServiceMutation = useDeleteService();
   const seedDefaultServices = useSeedDefaultServices();
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    services.forEach((svc) => {
+      const catName = resolveDynamicServiceCategoryName(svc, allCategories);
+      const key = normalizeCategoryKey(catName);
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    return counts;
+  }, [services, allCategories]);
+
+  // Filter tab list follows activeCategories in sort_order, plus any legacy category still attached to a service
+  const displayFilterCategories = useMemo(() => {
+    const list: string[] = activeCategories.map((c) => c.name);
+    const seen = new Set(list.map((n) => normalizeCategoryKey(n)));
+    services.forEach((svc) => {
+      const catName = resolveDynamicServiceCategoryName(svc, allCategories);
+      const key = normalizeCategoryKey(catName);
+      if (catName && !seen.has(key)) {
+        seen.add(key);
+        list.push(catName);
+      }
+    });
+    return list;
+  }, [activeCategories, allCategories, services]);
+
+  const filteredServices = useMemo(() => {
+    const q = serviceSearch.trim().toLowerCase();
+    return services.filter((svc) => {
+      if (activeCategoryTab !== 'ALL') {
+        const svcCat = resolveDynamicServiceCategoryName(svc, allCategories);
+        if (normalizeCategoryKey(svcCat) !== normalizeCategoryKey(activeCategoryTab)) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return (
+        svc.name.toLowerCase().includes(q) ||
+        (svc.description || '').toLowerCase().includes(q)
+      );
+    });
+  }, [services, allCategories, activeCategoryTab, serviceSearch]);
+
+  // Live service counts per branch for Owner branch filter tabs
+  const { data: branchServiceCounts = {} } = useQuery({
+    queryKey: ['branch-service-counts', userStores.map((s) => s.store_id)],
+    enabled: isOwnerOnly && userStores.length > 1,
+    queryFn: async (): Promise<Record<string, number>> => {
+      const storeIds = userStores.map((s) => s.store_id);
+      const { data } = await supabase
+        .from('services')
+        .select('id, store_id, is_active')
+        .in('store_id', storeIds);
+      const counts: Record<string, number> = {};
+      storeIds.forEach((id) => {
+        counts[id] = 0;
+      });
+      (data || []).forEach((s: any) => {
+        if (s.is_active !== false) {
+          counts[s.store_id] = (counts[s.store_id] || 0) + 1;
+        }
+      });
+      return counts;
+    },
+  });
 
   const isProcessing = createServiceMutation.isPending || updateServiceMutation.isPending || deleteServiceMutation.isPending || seedDefaultServices.isPending;
 
@@ -160,20 +261,37 @@ const ServiceManagement = () => {
     }
 
     try {
+      const selectedCatName = formData.category_name.trim() || activeCategories[0]?.name || 'Kiloan';
+      const catRecord = findCategoryByName(allCategories, selectedCatName);
+      const isProduct = Boolean(catRecord?.is_product);
+      const legacyEnum = mapCategoryNameToLegacyEnum(selectedCatName, isProduct);
+      const detectedPackageKg = parsePackageWeightKgFromName(formData.name);
+
+      const submitPayload: ServiceFormType = {
+        ...formData,
+        category: legacyEnum,
+        category_name: selectedCatName,
+        service_category_group: selectedCatName,
+        item_type: isProduct ? 'product' : 'service',
+        package_weight_kg: detectedPackageKg,
+      };
+
       if (editingService) {
         // Update existing service
         await updateServiceMutation.mutateAsync({
           id: editingService.id,
-          data: formData
+          data: submitPayload,
         });
       } else {
         // Create new service
-        await createServiceMutation.mutateAsync(formData);
+        await createServiceMutation.mutateAsync(submitPayload);
       }
 
       setFormData(initialFormData);
       setEditingService(null);
+      setShowQuickAddCat(false);
       setShowCreateDialog(false);
+      queryClient.invalidateQueries({ queryKey: ['branch-service-counts'] });
     } catch (error) {
       // Error handling is done in the mutation hooks
       console.error('Error saving service:', error);
@@ -181,10 +299,13 @@ const ServiceManagement = () => {
   };
 
   const handleEdit = (service: any) => {
+    const resolvedCat = resolveDynamicServiceCategoryName(service, allCategories);
     setFormData({
       name: service.name,
       description: service.description || '',
       category: service.category,
+      category_name: resolvedCat,
+      item_type: service.item_type || 'service',
       unit_price: service.unit_price || 0,
       kilo_price: service.kilo_price || 0,
       supports_unit: service.supports_unit,
@@ -193,7 +314,53 @@ const ServiceManagement = () => {
       duration_unit: service.duration_unit,
     });
     setEditingService(service);
+    setShowQuickAddCat(false);
     setShowCreateDialog(true);
+  };
+
+  const handleQuickAddCategory = async () => {
+    const cleaned = quickCatName.trim().replace(/\s+/g, ' ');
+    if (!cleaned) {
+      toast({ title: 'Error', description: 'Nama kategori baru wajib diisi.', variant: 'destructive' });
+      return;
+    }
+    if (isDuplicateCategoryName(allCategories, cleaned)) {
+      toast({
+        title: 'Duplikat Kategori',
+        description: `Kategori "${cleaned}" sudah ada (tidak membedakan huruf besar/kecil).`,
+        variant: 'destructive',
+      });
+      return;
+    }
+    try {
+      const created = await createCategoryMutation.mutateAsync({
+        name: cleaned,
+        is_product: quickCatIsProduct,
+        existingCategories: allCategories,
+      });
+      const legacyEnum = mapCategoryNameToLegacyEnum(created.name, created.is_product);
+      setFormData((prev) => ({
+        ...prev,
+        category: legacyEnum,
+        category_name: created.name,
+        item_type: created.is_product ? 'product' : 'service',
+        duration_value: created.is_product ? 0 : prev.duration_value || 1,
+        supports_kilo: created.is_product ? false : prev.supports_kilo,
+      }));
+      setQuickCatName('');
+      setQuickCatIsProduct(false);
+      setShowQuickAddCat(false);
+      toast({
+        title: 'Kategori Ditambahkan',
+        description: `"${created.name}" berhasil dibuat & langsung dipilih.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: 'Gagal Menambah Kategori',
+        description: err?.message || 'Terjadi kesalahan',
+        variant: 'destructive',
+      });
+    }
   };
 
   const handleDelete = async (serviceId: string): Promise<boolean> => {
@@ -212,8 +379,17 @@ const ServiceManagement = () => {
   };
 
   const openCreateDialog = () => {
-    setFormData(initialFormData);
+    const defaultCat = activeCategories[0];
+    setFormData({
+      ...initialFormData,
+      category_name: defaultCat?.name || 'Kiloan',
+      category: mapCategoryNameToLegacyEnum(defaultCat?.name || 'Kiloan', Boolean(defaultCat?.is_product)),
+      item_type: defaultCat?.is_product ? 'product' : 'service',
+    });
     setEditingService(null);
+    setShowQuickAddCat(false);
+    setQuickCatName('');
+    setQuickCatIsProduct(false);
     setShowCreateDialog(true);
   };
 
@@ -221,22 +397,128 @@ const ServiceManagement = () => {
     <div className="space-y-6">
       {/* Page Header */}
       {isMobile ? (
-        <MobilePageHeader title="Manajemen Layanan" onBack={() => navigate('/home')} />
+        <MobilePageHeader
+          title="Manajemen Layanan"
+          onBack={() => navigate('/home')}
+          trailing={
+            isOwnerOnly ? (
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-9 w-9 text-blue-700"
+                aria-label="Import Excel"
+                onClick={() => setShowImportExcel(true)}
+              >
+                <Upload className="h-5 w-5" />
+              </Button>
+            ) : undefined
+          }
+        />
       ) : (
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-3xl font-bold">Manajemen Layanan</h1>
             <p className="text-muted-foreground">Kelola layanan dan harga laundry Anda</p>
           </div>
-          <Button
-            onClick={openCreateDialog}
-            className="flex items-center space-x-2"
-            disabled={isProcessing}
-          >
-            <Plus className="h-4 w-4" />
-            <span>Tambah Layanan</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isOwnerOnly && (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowManageCategories(true)}
+                  className="border-purple-300 text-purple-800 bg-purple-50 hover:bg-purple-100 font-bold"
+                >
+                  <FolderCog className="h-4 w-4 mr-2" />
+                  Kelola Kategori
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setShowImportExcel(true)}
+                  className="border-blue-300 text-blue-800 bg-blue-50 hover:bg-blue-100 font-bold"
+                >
+                  <Upload className="h-4 w-4 mr-2" />
+                  Import Excel
+                </Button>
+              </>
+            )}
+            <Button
+              onClick={openCreateDialog}
+              className="flex items-center space-x-2"
+              disabled={isProcessing}
+            >
+              <Plus className="h-4 w-4" />
+              <span>Tambah Layanan</span>
+            </Button>
+          </div>
         </div>
+      )}
+
+      {/* Owner Per-Branch Isolated Filter Tabs for Services */}
+      {isOwnerOnly && userStores.length > 1 ? (
+        <Card className="border-emerald-200 bg-white shadow-sm">
+          <CardContent className="p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wide text-slate-600 flex items-center gap-1.5">
+                <Building2 className="h-4 w-4 text-emerald-600" />
+                Daftar Layanan Per Cabang (Terisolasi)
+              </span>
+              <span className="text-xs text-slate-500">
+                Sedang melihat: <b className="text-slate-900">{currentStore?.store_name}</b>
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {userStores.map((st) => {
+                const active = currentStore?.store_id === st.store_id;
+                const code = getBranchCodeByStore(st.store_id, st.store_name);
+                const shortName = st.store_name.replace('Laundry Pro 88 - ', '');
+                const count = branchServiceCounts[st.store_id] ?? 0;
+                return (
+                  <button
+                    key={st.store_id}
+                    type="button"
+                    onClick={() => switchStore(st.store_id)}
+                    className={`min-h-[48px] rounded-xl border-2 px-3 py-2 flex items-center justify-between gap-2 transition-all ${
+                      active
+                        ? 'border-emerald-600 bg-emerald-600 text-white shadow-sm'
+                        : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:border-emerald-300 hover:bg-emerald-50/50'
+                    }`}
+                  >
+                    <div className="text-left min-w-0">
+                      <p className="font-extrabold text-sm truncate">{shortName}</p>
+                      <p
+                        className={`font-mono text-[10px] font-bold ${
+                          active ? 'text-emerald-100' : 'text-slate-500'
+                        }`}
+                      >
+                        {code}
+                      </p>
+                    </div>
+                    <Badge
+                      className={
+                        active
+                          ? 'bg-white text-emerald-700 font-black'
+                          : 'bg-white text-slate-800 border border-slate-300 font-black'
+                      }
+                    >
+                      {count} menu
+                    </Badge>
+                  </button>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      ) : (
+        currentStore && (
+          <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900">
+            <Building2 className="h-4 w-4 text-emerald-600" />
+            <span>
+              Menampilkan khusus layanan cabang: <b>{currentStore.store_name}</b>
+            </span>
+          </div>
+        )
       )}
 
       {/* Mobile FAB */}
@@ -273,6 +555,54 @@ const ServiceManagement = () => {
         </Card>
       )}
 
+      {/* Dynamic Master Category Filter Tabs + Quick Search (Follows sort_order) */}
+      {!loading && !error && services.length > 0 && (
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveCategoryTab('ALL')}
+              className={`min-h-[38px] rounded-xl border-2 px-3 py-1.5 text-xs font-extrabold transition-all ${
+                activeCategoryTab === 'ALL'
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              Semua ({services.length})
+            </button>
+            {displayFilterCategories.map((catName) => {
+              const active =
+                normalizeCategoryKey(activeCategoryTab) === normalizeCategoryKey(catName);
+              const count = categoryCounts[normalizeCategoryKey(catName)] || 0;
+              return (
+                <button
+                  key={catName}
+                  type="button"
+                  onClick={() => setActiveCategoryTab(catName)}
+                  className={`min-h-[38px] rounded-xl border-2 px-3 py-1.5 text-xs font-extrabold transition-all ${
+                    active
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-blue-50/60'
+                  }`}
+                >
+                  {catName} ({count})
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="relative max-w-sm">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Input
+              value={serviceSearch}
+              onChange={(e) => setServiceSearch(e.target.value)}
+              placeholder="Cari nama layanan..."
+              className="pl-9 h-10 bg-white text-sm"
+            />
+          </div>
+        </div>
+      )}
+
       {/* Services Grid */}
       {!loading && !error && (
         <>
@@ -299,9 +629,16 @@ const ServiceManagement = () => {
                 </div>
               </CardContent>
             </Card>
+          ) : filteredServices.length === 0 ? (
+            <Card>
+              <CardContent className="p-8 text-center text-sm text-muted-foreground">
+                Tidak ada layanan di kategori <b>{activeCategoryTab}</b>
+                {serviceSearch ? ` untuk pencarian "${serviceSearch}"` : ''}.
+              </CardContent>
+            </Card>
           ) : isMobile ? (
             <div className="divide-y rounded-lg border bg-card">
-              {services.map((service) => (
+              {filteredServices.map((service) => (
                 <button
                   key={service.id}
                   type="button"
@@ -327,7 +664,7 @@ const ServiceManagement = () => {
                       </div>
                     </div>
                     <div className="truncate text-sm text-muted-foreground">
-                      {getCategoryLabel(service.category)}
+                      {resolveDynamicServiceCategoryName(service, allCategories)}
                       {service.duration_value > 0 &&
                         ` · ${service.duration_value} ${service.duration_unit === 'hours' ? 'jam' : 'hari'}`}
                     </div>
@@ -338,13 +675,13 @@ const ServiceManagement = () => {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {services.map((service) => (
+        {filteredServices.map((service) => (
           <Card key={service.id} className="hover:shadow-medium transition-shadow">
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="min-w-0 truncate text-lg">{service.name}</CardTitle>
                 <Badge className={cn('flex-shrink-0', getCategoryColor(service.category))}>
-                  {getCategoryLabel(service.category)}
+                  {resolveDynamicServiceCategoryName(service, allCategories)}
                 </Badge>
               </div>
               {service.description && (
@@ -435,37 +772,113 @@ const ServiceManagement = () => {
                   required
                 />
               </div>
-              <div>
-                <Label htmlFor="category">Kategori*</Label>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="category">Kategori*</Label>
+                  {isOwnerOnly && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickAddCat((v) => !v)}
+                      className="text-xs font-extrabold text-blue-700 hover:text-blue-900 hover:underline inline-flex items-center gap-0.5"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Tambah Kategori
+                    </button>
+                  )}
+                </div>
                 <Select
-                  value={formData.category}
-                  onValueChange={(value: any) => {
-                    const isProduct = ['detergent', 'perfume', 'softener', 'other_goods'].includes(value);
-                    setFormData({ 
-                      ...formData, 
-                      category: value,
+                  key={`svc-cat-select-${activeCategories.length}-${formData.category_name}`}
+                  value={formData.category_name}
+                  onValueChange={(selectedName: string) => {
+                    const cat = findCategoryByName(allCategories, selectedName);
+                    const isProduct = Boolean(cat?.is_product);
+                    const legacyEnum = mapCategoryNameToLegacyEnum(selectedName, isProduct);
+                    setFormData({
+                      ...formData,
+                      category: legacyEnum,
+                      category_name: selectedName,
                       item_type: isProduct ? 'product' : 'service',
-                      // Products typically don't have duration
                       duration_value: isProduct ? 0 : formData.duration_value || 1,
-                      supports_kilo: isProduct ? false : formData.supports_kilo
+                      supports_kilo: isProduct ? false : formData.supports_kilo,
                     });
                   }}
                 >
-                  <SelectTrigger>
-                    <SelectValue />
+                  <SelectTrigger id="category">
+                    <SelectValue placeholder="Pilih kategori..." />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="wash">Cuci</SelectItem>
-                    <SelectItem value="dry">Dry Clean</SelectItem>
-                    <SelectItem value="ironing">Setrika</SelectItem>
-                    <SelectItem value="folding">Lipat</SelectItem>
-                    <SelectItem value="special">Khusus</SelectItem>
-                    <SelectItem value="detergent">Deterjen (Produk)</SelectItem>
-                    <SelectItem value="perfume">Parfum (Produk)</SelectItem>
-                    <SelectItem value="softener">Pelembut (Produk)</SelectItem>
-                    <SelectItem value="other_goods">Produk Lainnya</SelectItem>
+                    {activeCategories.map((cat) => (
+                      <SelectItem key={cat.id} value={cat.name}>
+                        {cat.name}
+                        {cat.is_product ? ' (Ritel / Produk)' : ''}
+                      </SelectItem>
+                    ))}
+                    {formData.category_name &&
+                      !activeCategories.some(
+                        (c) =>
+                          normalizeCategoryKey(c.name) ===
+                          normalizeCategoryKey(formData.category_name)
+                      ) && (
+                        <SelectItem value={formData.category_name}>
+                          {formData.category_name} (Nonaktif / Lama)
+                        </SelectItem>
+                      )}
                   </SelectContent>
                 </Select>
+
+                {/* Inline + Tambah Kategori Box (Owner Only — auto-selects newly created category!) */}
+                {isOwnerOnly && showQuickAddCat && (
+                  <div className="rounded-xl border-2 border-blue-200 bg-blue-50/70 p-2.5 space-y-2 mt-1.5">
+                    <p className="text-[11px] font-extrabold text-blue-950">
+                      Buat Kategori Baru (langsung terpilih)
+                    </p>
+                    <Input
+                      value={quickCatName}
+                      onChange={(e) => setQuickCatName(e.target.value)}
+                      placeholder="Nama kategori, misal: Karpet / Boneka"
+                      className="h-9 bg-white text-xs"
+                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                        <Checkbox
+                          checked={quickCatIsProduct}
+                          onCheckedChange={(v) => setQuickCatIsProduct(Boolean(v))}
+                        />
+                        Barang Ritel (Sabun/Minuman)
+                      </label>
+                      <div className="flex gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setShowQuickAddCat(false)}
+                          className="h-7 px-2 text-xs"
+                        >
+                          Batal
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={
+                            createCategoryMutation.isPending ||
+                            !quickCatName.trim() ||
+                            isDuplicateCategoryName(allCategories, quickCatName)
+                          }
+                          onClick={() => void handleQuickAddCategory()}
+                          className="h-7 px-2.5 text-xs bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                        >
+                          Simpan
+                        </Button>
+                      </div>
+                    </div>
+                    {quickCatName.trim() &&
+                      isDuplicateCategoryName(allCategories, quickCatName) && (
+                        <p className="text-[11px] font-bold text-rose-700">
+                          Kategori &ldquo;{quickCatName.trim()}&rdquo; sudah ada.
+                        </p>
+                      )}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -602,6 +1015,29 @@ const ServiceManagement = () => {
           </form>
         </FormDialogContent>
       </FormDialog>
+
+      {/* Owner-only Manage Dynamic Categories Modal */}
+      {isOwnerOnly && (
+        <ManageServiceCategoriesModal
+          open={showManageCategories}
+          onOpenChange={setShowManageCategories}
+        />
+      )}
+
+      {/* Owner-only Import Services from Excel Modal (Per-Branch + Optional Apply All) */}
+      {isOwnerOnly && (
+        <ImportServicesExcelModal
+          open={showImportExcel}
+          onOpenChange={setShowImportExcel}
+          onImported={(targetBranchId) => {
+            if (targetBranchId && targetBranchId !== currentStore?.store_id) {
+              switchStore(targetBranchId);
+            }
+            queryClient.invalidateQueries({ queryKey: ['services'] });
+            queryClient.invalidateQueries({ queryKey: ['branch-service-counts'] });
+          }}
+        />
+      )}
     </div>
   );
 };

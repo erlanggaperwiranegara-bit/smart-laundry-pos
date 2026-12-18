@@ -117,6 +117,7 @@ export const useDashboard = () => {
           order_items(service_name)
         `)
         .eq('store_id', currentStore.store_id)
+        .eq('order_items.store_id', currentStore.store_id)
         .order('created_at', { ascending: false })
         .limit(10);
 

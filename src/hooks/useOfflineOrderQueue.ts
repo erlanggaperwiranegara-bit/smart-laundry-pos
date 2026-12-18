@@ -9,18 +9,19 @@ export class OfflineSessionExpiredError extends Error {
   }
 }
 
-// Session expiry is checked here only as a courtesy gate on creating NEW
-// offline orders (an unattended terminal shouldn't be able to keep taking
-// orders past its session window). It has no bearing on whether an
-// already-queued order can sync - Supabase never sees this app-level
-// session at all (static anon key, RLS disabled), so sync proceeds
-// regardless of session state.
+// Session expiry is checked here as a gate on creating NEW offline orders
+// (an unattended terminal shouldn't be able to keep taking orders past its
+// session window). Every queued order carries storeId so sync writes remain
+// scoped to the originating branch under multi-branch RLS.
 export async function queueOfflineOrder(
   storeId: string,
   payload: OfflineOrderPayload
 ): Promise<string> {
   if (!authService.isAuthenticated()) {
     throw new OfflineSessionExpiredError();
+  }
+  if (!storeId) {
+    throw new Error('No store selected');
   }
 
   const id = crypto.randomUUID();

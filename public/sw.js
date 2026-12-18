@@ -1,5 +1,7 @@
-const CACHE_NAME = 'smart-laundry-pos-v3';
+const CACHE_NAME = 'smart-laundry-pos-v4';
 const OFFLINE_URL = '/offline.html';
+const IS_LOCAL_DEV =
+  self.location.hostname === 'localhost' || self.location.hostname === '127.0.0.1';
 
 const urlsToCache = [
   '/',
@@ -11,8 +13,12 @@ const urlsToCache = [
   '/placeholder.svg'
 ];
 
-// Install event - cache resources
+// Install event - cache resources (skip caching on localhost dev)
 self.addEventListener('install', (event) => {
+  if (IS_LOCAL_DEV) {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then((cache) => {
@@ -23,13 +29,13 @@ self.addEventListener('install', (event) => {
   );
 });
 
-// Activate event - clean old caches
+// Activate event - clean old caches (and purge everything on localhost dev)
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cacheName) => {
-          if (cacheName !== CACHE_NAME) {
+          if (IS_LOCAL_DEV || cacheName !== CACHE_NAME) {
             return caches.delete(cacheName);
           }
         })
@@ -42,10 +48,14 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
-  // Never cache API calls - they're never safe to serve stale (e.g. WhatsApp
-  // sender registration status polling would otherwise get stuck on the
-  // first cached response forever).
-  if (url.pathname.startsWith('/api/')) {
+  // Never intercept/cache localhost dev server or Vite module requests
+  if (
+    IS_LOCAL_DEV ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/') ||
+    url.pathname.startsWith('/@')
+  ) {
     event.respondWith(fetch(event.request));
     return;
   }

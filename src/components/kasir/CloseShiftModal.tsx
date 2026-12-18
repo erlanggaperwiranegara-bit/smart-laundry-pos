@@ -1,0 +1,440 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Banknote,
+  CheckCircle2,
+  ClipboardCheck,
+  MessageCircle,
+  MinusCircle,
+  PlusCircle,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+import { Badge } from '@/components/ui/badge';
+import { supabase } from '@/integrations/supabase/client';
+import { useStore } from '@/contexts/StoreContext';
+import type { DailyRevenueSummary88 } from '@/hooks/useDailyRevenueLedger';
+import {
+  buildShiftClosingWAMessage,
+  buildWhatsAppUrl,
+  formatRp,
+  formatTimeID,
+  formatTodayDateID,
+  getBranchCodeByStore,
+  getExpenseCategoryDisplay,
+  type ExpenseRecord88,
+} from '@/types/laundryPro88';
+
+interface CloseShiftModalProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  storeId: string;
+  storeName: string;
+  cashierName: string;
+  clockInAt: string | null;
+  revenue: DailyRevenueSummary88;
+  ownerWhatsapp?: string | null;
+  onShiftClosed?: () => void;
+}
+
+const getTodayDateStr = () => {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
+  open,
+  onOpenChange,
+  storeId,
+  storeName,
+  cashierName,
+  clockInAt,
+  revenue,
+  ownerWhatsapp,
+  onShiftClosed,
+}) => {
+  const { currentStore } = useStore();
+  const [openingCashInput, setOpeningCashInput] = useState('200000');
+  const [cashCountedInput, setCashCountedInput] = useState('');
+  const [notes, setNotes] = useState('');
+  const [saving, setSaving] = useState(false);
+  const queryClient = useQueryClient();
+
+  const todayStr = getTodayDateStr();
+  const resolvedOwnerWa = ownerWhatsapp ?? currentStore?.store_owner_whatsapp ?? '';
+
+  const { data: todayExpenses = [] } = useQuery({
+    queryKey: ['shift-cash-expenses', storeId, todayStr],
+    enabled: open && !!storeId,
+    queryFn: async (): Promise<ExpenseRecord88[]> => {
+      const { data, error } = await (supabase as any)
+        .from('expenses')
+        .select('*')
+        .eq('store_id', storeId)
+        .eq('expense_date', todayStr)
+        .order('created_at', { ascending: true });
+      if (error) return [];
+      return (data || []) as ExpenseRecord88[];
+    },
+  });
+
+  const totalExpensesToday = useMemo(
+    () => todayExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0),
+    [todayExpenses]
+  );
+
+  const cashDrawerExpenses = useMemo(
+    () =>
+      todayExpenses
+        .filter((e) => (e.funding_source || 'cash_drawer') === 'cash_drawer')
+        .reduce((sum, e) => sum + Number(e.amount || 0), 0),
+    [todayExpenses]
+  );
+
+  const ownerTransferExpenses = useMemo(
+    () =>
+      todayExpenses
+        .filter((e) => e.funding_source === 'owner_transfer')
+        .reduce((sum, e) => sum + Number(e.amount || 0), 0),
+    [todayExpenses]
+  );
+
+  const openingCash = Math.max(0, Number(openingCashInput) || 0);
+  const targetCashFisik = Math.max(0, openingCash + revenue.cash - cashDrawerExpenses);
+
+  useEffect(() => {
+    if (open) {
+      setCashCountedInput(String(targetCashFisik));
+      setNotes('');
+    }
+  }, [open, targetCashFisik]);
+
+  const cashCounted = Math.max(0, Number(cashCountedInput) || 0);
+  const cashDiff = cashCounted - targetCashFisik;
+
+  const openShiftWhatsApp = () => {
+    if (!resolvedOwnerWa.trim()) {
+      toast.error(
+        'Nomor WhatsApp Owner belum diatur! Minta Owner mengisinya di menu Cabang → Pengaturan Toko.'
+      );
+      return;
+    }
+    const msg = buildShiftClosingWAMessage({
+      storeName,
+      dateLabel: formatTodayDateID(),
+      cashierName,
+      todayOrderTurnover: revenue.todayOrderTurnover,
+      unpaidReceivablesToday: revenue.unpaidReceivablesToday,
+      previousOrdersSettledToday: revenue.previousOrdersSettledToday,
+      cashSales: revenue.cash,
+      edcTotal: revenue.edc,
+      qrisTotal: revenue.qris,
+      transferTotal: revenue.transfer,
+      grandTotal: revenue.total,
+      expenses: todayExpenses,
+      totalExpenses: totalExpensesToday,
+      cashDrawerExpenses,
+      openingCash,
+      targetCashFisik,
+      cashCounted,
+      cashDiff,
+      notes:
+        notes.trim() ||
+        (cashDiff === 0 ? 'Laci kasir cocok 100%, tidak ada selisih.' : '-'),
+    });
+    window.open(buildWhatsAppUrl(resolvedOwnerWa, msg), '_blank', 'noopener,noreferrer');
+    toast.success(`Membuka WhatsApp Owner (${resolvedOwnerWa}) dengan ringkasan Tutup Shift!`);
+  };
+
+  const handleSaveShift = async (alsoSendWA = false) => {
+    setSaving(true);
+    try {
+      const branchCode = getBranchCodeByStore(storeId, storeName);
+      await (supabase as any).from('shift_closings').insert({
+        store_id: storeId,
+        branch_code: branchCode,
+        branch_name: storeName,
+        cashier_name: cashierName,
+        clock_in_at: clockInAt || new Date().toISOString(),
+        closed_at: new Date().toISOString(),
+        opening_cash: openingCash,
+        cash_sales: revenue.cash,
+        cash_drawer_expenses: cashDrawerExpenses,
+        cash_expected: targetCashFisik,
+        cash_counted: cashCounted,
+        cash_diff: cashDiff,
+        edc_total: revenue.edc,
+        qris_total: revenue.qris,
+        transfer_total: revenue.transfer,
+        grand_total: revenue.total,
+        unpaid_receivables: revenue.unpaidReceivablesToday,
+        notes:
+          notes.trim() ||
+          (cashDiff === 0
+            ? `Laci kasir cocok 100% (Modal ${formatRp(openingCash)} + Cash ${formatRp(revenue.cash)} - Pengeluaran Laci ${formatRp(cashDrawerExpenses)}).`
+            : undefined),
+      });
+
+      queryClient.invalidateQueries({ queryKey: ['shift-closings'] });
+      toast.success('Rekap Tutup Shift berhasil disimpan ke Dashboard Owner & Manager!');
+      if (alsoSendWA) {
+        openShiftWhatsApp();
+      }
+      onOpenChange(false);
+      onShiftClosed?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan tutup shift');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-lg max-h-[92vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 text-xl">
+            <ClipboardCheck className="h-6 w-6 text-blue-600" />
+            Tutup Shift & Cek Laci Kasir
+          </DialogTitle>
+          <DialogDescription>
+            {storeName} • Kasir: <b>{cashierName}</b> • Masuk: {formatTimeID(clockInAt)}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-4 py-2">
+          {/* Omzet Order vs Uang Masuk Hari Ini (Cash-Basis Clarity) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-xs">
+            <p className="font-extrabold uppercase tracking-wide text-slate-600">
+              Perbandingan Omzet Order vs Uang Masuk Hari Ini
+            </p>
+            <div className="flex justify-between text-slate-700">
+              <span>Omzet Order Dibuat Hari Ini ({revenue.todayOrderCount} order)</span>
+              <span className="font-bold">{formatRp(revenue.todayOrderTurnover)}</span>
+            </div>
+            <div className="flex justify-between text-amber-800">
+              <span>Belum Bayar / Sisa Piutang Hari Ini (tidak masuk kas)</span>
+              <span className="font-bold">{formatRp(revenue.unpaidReceivablesToday)}</span>
+            </div>
+            <div className="flex justify-between text-cyan-800">
+              <span>Pelunasan Order Hari Sebelumnya (dibayar hari ini)</span>
+              <span className="font-bold">+{formatRp(revenue.previousOrdersSettledToday)}</span>
+            </div>
+            <div className="border-t pt-1.5 flex justify-between text-sm font-black text-emerald-800">
+              <span>TOTAL UANG MASUK HARI INI (Diterima Nyata)</span>
+              <span>{formatRp(revenue.total)}</span>
+            </div>
+          </div>
+
+          {/* Non-Cash & Cash Uang Masuk Breakdown */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+              <p className="text-xs font-semibold text-emerald-800">Uang Masuk Cash Hari Ini</p>
+              <p className="text-lg font-black text-slate-900">{formatRp(revenue.cash)}</p>
+            </div>
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3">
+              <p className="text-xs font-semibold text-indigo-800">Uang Masuk EDC</p>
+              <p className="text-lg font-black text-slate-900">{formatRp(revenue.edc)}</p>
+            </div>
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
+              <p className="text-xs font-semibold text-blue-800">Uang Masuk QRIS</p>
+              <p className="text-lg font-black text-slate-900">{formatRp(revenue.qris)}</p>
+            </div>
+            <div className="rounded-xl border border-cyan-200 bg-cyan-50 p-3">
+              <p className="text-xs font-semibold text-cyan-800">Uang Masuk Transfer</p>
+              <p className="text-lg font-black text-slate-900">{formatRp(revenue.transfer)}</p>
+            </div>
+          </div>
+
+          {/* Transparent Cash Drawer Target Formula */}
+          <div className="rounded-2xl border-2 border-slate-200 bg-slate-50 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="opening-cash" className="text-xs font-extrabold uppercase text-slate-700">
+                Modal Awal Laci Kasir (Rp)
+              </Label>
+              <Badge variant="outline" className="text-[11px] font-semibold">
+                Rumus Laci Otomatis
+              </Badge>
+            </div>
+            <Input
+              id="opening-cash"
+              type="number"
+              min={0}
+              step={10000}
+              value={openingCashInput}
+              onChange={(e) => setOpeningCashInput(e.target.value)}
+              className="h-11 text-base font-bold bg-white"
+            />
+
+            <div className="space-y-1.5 text-sm border-t pt-2.5">
+              <div className="flex justify-between text-slate-700">
+                <span className="flex items-center gap-1.5">
+                  <PlusCircle className="h-3.5 w-3.5 text-slate-500" />
+                  Modal Awal Laci
+                </span>
+                <span className="font-bold">{formatRp(openingCash)}</span>
+              </div>
+              <div className="flex justify-between text-emerald-800">
+                <span className="flex items-center gap-1.5">
+                  <PlusCircle className="h-3.5 w-3.5 text-emerald-600" />
+                  Total Bayar Cash Hari Ini
+                </span>
+                <span className="font-bold">+{formatRp(revenue.cash)}</span>
+              </div>
+              <div className="flex justify-between text-rose-700">
+                <span className="flex items-center gap-1.5">
+                  <MinusCircle className="h-3.5 w-3.5 text-rose-600" />
+                  Pengeluaran Sumber Laci Kasir
+                </span>
+                <span className="font-bold">-{formatRp(cashDrawerExpenses)}</span>
+              </div>
+              {todayExpenses.length > 0 && (
+                <div className="rounded-lg bg-white border p-2 space-y-1 text-[11px] text-slate-600">
+                  <p className="font-bold text-slate-700">
+                    Rincian Pengeluaran Hari Ini ({todayExpenses.length} item):
+                  </p>
+                  {todayExpenses.map((e) => (
+                    <div key={e.id} className="flex justify-between gap-2">
+                      <span className="truncate">
+                        • {getExpenseCategoryDisplay(e)} (
+                        {e.funding_source === 'owner_transfer' ? 'Dana Owner' : 'Laci'})
+                      </span>
+                      <span className="font-bold text-rose-700 shrink-0">
+                        {formatRp(e.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {ownerTransferExpenses > 0 && (
+                <p className="text-[11px] text-slate-500 pl-5">
+                  * Info: Pengeluaran Dana/Transfer Owner ({formatRp(ownerTransferExpenses)}) tidak
+                  memotong laci kasir.
+                </p>
+              )}
+              <div className="border-t pt-2 flex justify-between items-center text-base font-black text-slate-900">
+                <span>Target Cash Fisik di Laci</span>
+                <span className="text-blue-700 text-lg">{formatRp(targetCashFisik)}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Physical Cash Drawer Count */}
+          <div className="rounded-xl border-2 border-blue-200 bg-blue-50/50 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <Label
+                htmlFor="cash-counted"
+                className="text-sm font-bold text-slate-800 flex items-center gap-1.5"
+              >
+                <Banknote className="h-4 w-4 text-emerald-600" />
+                Uang Tunai Fisik Dihitung (Rp)
+              </Label>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-9 bg-white text-xs font-bold"
+                onClick={() => setCashCountedInput(String(targetCashFisik))}
+              >
+                Sesuai Target ({formatRp(targetCashFisik)})
+              </Button>
+            </div>
+            <Input
+              id="cash-counted"
+              type="number"
+              min={0}
+              value={cashCountedInput}
+              onChange={(e) => setCashCountedInput(e.target.value)}
+              className="h-12 text-lg font-bold bg-white"
+            />
+            {cashDiff === 0 ? (
+              <p className="text-sm font-bold text-emerald-700 flex items-center gap-1.5">
+                <CheckCircle2 className="h-4 w-4" />
+                Laci kasir cocok 100% (Selisih Rp 0)
+              </p>
+            ) : (
+              <p className="text-sm font-bold text-red-700 flex items-center gap-1.5">
+                <AlertTriangle className="h-4 w-4" />
+                Selisih Laci:{' '}
+                {cashDiff > 0
+                  ? `+${formatRp(cashDiff)} (Lebih)`
+                  : `-${formatRp(Math.abs(cashDiff))} (Kurang)`}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="shift-notes" className="text-xs font-bold text-slate-700">
+              Catatan Shift (opsional — wajib diisi jika ada selisih)
+            </Label>
+            <Textarea
+              id="shift-notes"
+              rows={2}
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Contoh: Semua nota pengeluaran dan uang tunai sudah diserahkan ke brankas."
+            />
+          </div>
+
+          {/* Direct WA Owner Recap Preview Action */}
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-emerald-950">
+              <p className="font-bold">Kirim Ringkasan Tutup Shift ke WA Owner</p>
+              <p className="text-emerald-800">
+                Tujuan: <b>{resolvedOwnerWa || 'Belum diatur di Pengaturan Toko'}</b>
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={openShiftWhatsApp}
+              className="h-10 bg-white border-emerald-400 text-emerald-800 hover:bg-emerald-100 font-bold text-xs"
+            >
+              <MessageCircle className="h-4 w-4 mr-1.5" />
+              Kirim ke WA Owner
+            </Button>
+          </div>
+        </div>
+
+        <DialogFooter className="flex-col sm:flex-row gap-2">
+          <Button type="button" variant="outline" className="h-12" onClick={() => onOpenChange(false)}>
+            Batal
+          </Button>
+          <Button
+            type="button"
+            disabled={saving || (cashDiff !== 0 && !notes.trim())}
+            onClick={() => void handleSaveShift(false)}
+            variant="outline"
+            className="h-12 px-4 border-blue-300 text-blue-800 font-bold"
+          >
+            Simpan Saja
+          </Button>
+          <Button
+            type="button"
+            disabled={saving || (cashDiff !== 0 && !notes.trim())}
+            onClick={() => void handleSaveShift(true)}
+            className="h-12 px-5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
+          >
+            <MessageCircle className="h-4 w-4 mr-1.5" />
+            {saving ? 'Menyimpan...' : 'Simpan & Kirim WA Owner'}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+};

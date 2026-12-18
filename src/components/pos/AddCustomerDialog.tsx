@@ -36,10 +36,10 @@ export const AddCustomerDialog = ({ onCustomerAdded, trigger }: AddCustomerDialo
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     
-    if (!formData.name.trim() || !formData.phone.trim()) {
+    if (!formData.name.trim() || !formData.phone.trim() || !formData.address.trim()) {
       toast({
-        title: "Error",
-        description: "Name and phone number are required",
+        title: "Data Belum Lengkap",
+        description: "Nama, No. WhatsApp, dan Alamat wajib diisi",
         variant: "destructive",
       });
       return;
@@ -50,7 +50,7 @@ export const AddCustomerDialog = ({ onCustomerAdded, trigger }: AddCustomerDialo
         name: formData.name.trim(),
         phone: formData.phone.trim(),
         email: formData.email.trim() || undefined,
-        address: formData.address.trim() || undefined,
+        address: formData.address.trim(),
       });
       
       setFormData({ name: '', phone: '', email: '', address: '' });
@@ -104,20 +104,32 @@ export const AddCustomerDialog = ({ onCustomerAdded, trigger }: AddCustomerDialo
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="phone" className="text-sm font-medium">Nomor Telepon *</Label>
+            <Label htmlFor="phone" className="text-sm font-medium">No. WhatsApp *</Label>
             <Input
               id="phone"
               type="tel"
               value={formData.phone}
               onChange={(e) => handleInputChange('phone', e.target.value)}
-              placeholder="Nomor telepon"
+              placeholder="Contoh: 081234567890"
               required
               className="h-11 text-base"
               autoComplete="tel"
             />
           </div>
           <div className="space-y-2">
-            <Label htmlFor="email" className="text-sm font-medium">Email</Label>
+            <Label htmlFor="address" className="text-sm font-medium">Alamat Lengkap *</Label>
+            <Input
+              id="address"
+              value={formData.address}
+              onChange={(e) => handleInputChange('address', e.target.value)}
+              placeholder="Alamat lengkap pelanggan"
+              required
+              className="h-11 text-base"
+              autoComplete="address-line1"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="email" className="text-sm font-medium">Email (opsional)</Label>
             <Input
               id="email"
               type="email"
@@ -126,17 +138,6 @@ export const AddCustomerDialog = ({ onCustomerAdded, trigger }: AddCustomerDialo
               placeholder="Alamat email"
               className="h-11 text-base"
               autoComplete="email"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="address" className="text-sm font-medium">Alamat</Label>
-            <Input
-              id="address"
-              value={formData.address}
-              onChange={(e) => handleInputChange('address', e.target.value)}
-              placeholder="Alamat pelanggan"
-              className="h-11 text-base"
-              autoComplete="address-line1"
             />
           </div>
           <div className="flex flex-col-reverse sm:flex-row gap-2 sm:gap-3 pt-4">
@@ -150,10 +151,10 @@ export const AddCustomerDialog = ({ onCustomerAdded, trigger }: AddCustomerDialo
             </Button>
             <Button
               type="submit"
-              disabled={loading || !formData.name.trim() || !formData.phone.trim()}
+              disabled={loading || !formData.name.trim() || !formData.phone.trim() || !formData.address.trim()}
               className="flex-1 h-11 text-base"
             >
-              {loading ? 'Menambahkan...' : 'Tambah Pelanggan'}
+              {loading ? 'Menambahkan...' : 'Simpan Pelanggan'}
             </Button>
           </div>
         </form>

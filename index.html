@@ -218,6 +218,32 @@
         <p>Kontak: fahrudinjaya@gmail.com</p>
       </section>
     </noscript>
+    <script>
+      // Self-heal stale PWA Service Worker caches on localhost dev server
+      if (
+        (location.hostname === 'localhost' || location.hostname === '127.0.0.1') &&
+        'serviceWorker' in navigator
+      ) {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          if (regs.length > 0) {
+            Promise.all(regs.map(function (r) { return r.unregister(); }))
+              .then(function () {
+                if ('caches' in window) {
+                  return caches.keys().then(function (keys) {
+                    return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                  });
+                }
+              })
+              .then(function () {
+                if (!sessionStorage.getItem('__sw_dev_cleared__')) {
+                  sessionStorage.setItem('__sw_dev_cleared__', '1');
+                  location.reload();
+                }
+              });
+          }
+        });
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

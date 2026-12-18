@@ -28,8 +28,9 @@ if (Capacitor.isNativePlatform()) {
   });
 }
 
-// Register service worker for PWA functionality
-if ('serviceWorker' in navigator) {
+// Register service worker for PWA functionality in production builds only
+// (never in localhost dev mode, where SW caching breaks Vite HMR modules).
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js', {
       scope: '/'

@@ -1,331 +1,633 @@
-import React, { useState } from 'react';
-import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Navigate, useLocation } from 'react-router-dom';
+import {
+  AlertCircle,
+  Briefcase,
+  Building2,
+  Calculator,
+  Clock,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Lock,
+  Mail,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Truck,
+  UserCheck,
+} from 'lucide-react';
+import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
+import { authService } from '@/services/authService';
+import { isDemoMode, supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { Loader2, Eye, EyeOff, ChevronDown } from 'lucide-react';
-import { useForm } from 'react-hook-form';
-import { usePageTitle } from '@/hooks/usePageTitle';
-import { usePageMeta } from '@/hooks/usePageMeta';
+import { Card, CardContent } from '@/components/ui/card';
+import { Badge } from '@/components/ui/badge';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { PageLoading } from '@/components/ui/loading-spinner';
-import { GoogleLoginButton } from '@/components/auth/GoogleLoginButton';
+import { usePageTitle } from '@/hooks/usePageTitle';
+import {
+  BRANCH_DEFINITIONS,
+  ROLE_DESCRIPTIONS,
+  ROLE_LABELS,
+  formatTodayDateID,
+  getBranchCodeByStore,
+  type AppRole,
+} from '@/types/laundryPro88';
 
-interface LoginForm {
+interface StaffOption {
+  id: string;
   email: string;
-  password: string;
+  full_name: string | null;
+  role: string;
+  app_role?: AppRole | null;
+  store_id: string | null;
+  is_active: boolean;
 }
 
-interface SignUpForm extends LoginForm {
-  fullName: string;
-  phone: string;
-  storeName: string;
-  storeAddress: string;
-  storePhone: string;
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_SECONDS = 30;
+
+const ROLE_CARDS: Array<{
+  role: AppRole;
+  icon: React.ComponentType<{ className?: string }>;
+  accent: string;
+  demoPassHint: string;
+}> = [
+  {
+    role: 'kasir',
+    icon: Calculator,
+    accent: 'border-blue-500 bg-blue-50 text-blue-900',
+    demoPassHint: isDemoMode ? 'kasir123' : '',
+  },
+  {
+    role: 'setrika',
+    icon: Sparkles,
+    accent: 'border-purple-500 bg-purple-50 text-purple-900',
+    demoPassHint: isDemoMode ? 'setrika123' : '',
+  },
+  {
+    role: 'delivery',
+    icon: Truck,
+    accent: 'border-orange-500 bg-orange-50 text-orange-900',
+    demoPassHint: isDemoMode ? 'delivery123' : '',
+  },
+  {
+    role: 'manager',
+    icon: Briefcase,
+    accent: 'border-emerald-500 bg-emerald-50 text-emerald-900',
+    demoPassHint: isDemoMode ? 'manager123' : '',
+  },
+  {
+    role: 'owner',
+    icon: ShieldCheck,
+    accent: 'border-slate-900 bg-slate-900 text-white',
+    demoPassHint: isDemoMode ? 'owner123' : '',
+  },
+];
+
+function normalizeAccountRole(acc: StaffOption): AppRole {
+  const raw = acc.app_role || (acc.role === 'laundry_owner' ? 'owner' : 'kasir');
+  if (raw === 'kepala_cabang') return 'manager';
+  if (raw === 'operator') return 'setrika';
+  return raw;
 }
 
 export const Login: React.FC = () => {
-  const { user, loading, signIn, signUp } = useAuth();
+  const { user, loading, signIn } = useAuth();
   const location = useLocation();
-  const [searchParams] = useSearchParams();
-  const defaultTab = searchParams.get('tab') === 'signup' ? 'signup' : 'login';
-  const [isLoading, setIsLoading] = useState(false);
-  const [showLoginPassword, setShowLoginPassword] = useState(false);
-  const [showSignupPassword, setShowSignupPassword] = useState(false);
-  const [showStoreDetails, setShowStoreDetails] = useState(false);
+  usePageTitle('Masuk Shift — Laundry Pro 88');
 
-  usePageTitle('Login');
-  usePageMeta({
-    description:
-      'Masuk atau daftar sebagai pemilik toko laundry di Smart Laundry POS. Gratis dipakai, tanpa kartu kredit, siap pakai dalam 5 menit.',
-    path: '/login',
-  });
+  // 3-step familiar tablet flow (Role -> Branch -> Nama Petugas + Kata Sandi)
+  const [selectedRole, setSelectedRole] = useState<AppRole>('kasir');
+  const [selectedBranchId, setSelectedBranchId] = useState<string>(BRANCH_DEFINITIONS[0].id);
+  const [staffAccounts, setStaffAccounts] = useState<StaffOption[]>([]);
+  const [selectedAccountEmail, setSelectedAccountEmail] = useState<string>('');
+  const [manualEmailMode, setManualEmailMode] = useState<boolean>(!isDemoMode);
+  const [manualEmail, setManualEmail] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
+  const [showPassword, setShowPassword] = useState(false);
 
-  const loginForm = useForm<LoginForm>();
-  const signUpForm = useForm<SignUpForm>();
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockoutSecondsLeft, setLockoutSecondsLeft] = useState(0);
 
-  // Redirect if already authenticated
+  const [nowClock, setNowClock] = useState<string>(() =>
+    new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+  );
+
+  // Load active accounts for name-based picker in demo mode (reflects new employees added by Owner)
+  const loadDemoAccounts = async () => {
+    if (!isDemoMode) return;
+    const { data } = await supabase
+      .from('users')
+      .select('id, email, full_name, role, app_role, store_id, is_active')
+      .eq('is_active', true);
+    setStaffAccounts((data || []) as unknown as StaffOption[]);
+  };
+
+  useEffect(() => {
+    void loadDemoAccounts();
+  }, []);
+
+  useEffect(() => {
+    const t = setInterval(() => {
+      setNowClock(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
+    }, 15000);
+    return () => clearInterval(t);
+  }, []);
+
+  useEffect(() => {
+    if (lockoutSecondsLeft <= 0) return;
+    const t = setInterval(() => {
+      setLockoutSecondsLeft((s) => (s <= 1 ? 0 : s - 1));
+    }, 1000);
+    return () => clearInterval(t);
+  }, [lockoutSecondsLeft]);
+
+  // Accounts matching chosen role (prioritizing chosen branch first)
+  const matchingAccounts = useMemo(() => {
+    const byRole = staffAccounts.filter((acc) => normalizeAccountRole(acc) === selectedRole);
+    if (selectedRole === 'owner') return byRole;
+
+    const exactBranch = byRole.filter((acc) => acc.store_id === selectedBranchId);
+    return exactBranch.length > 0 ? exactBranch : byRole;
+  }, [staffAccounts, selectedRole, selectedBranchId]);
+
+  // Keep selectedAccountEmail synced whenever role or branch changes
+  useEffect(() => {
+    if (matchingAccounts.length > 0) {
+      const stillValid = matchingAccounts.some((a) => a.email === selectedAccountEmail);
+      if (!stillValid) {
+        setSelectedAccountEmail(matchingAccounts[0].email);
+      }
+    } else {
+      setSelectedAccountEmail('');
+    }
+  }, [matchingAccounts, selectedAccountEmail]);
+
   if (user) {
-    const from = location.state?.from?.pathname || '/home';
-    return <Navigate to={from} replace />;
+    const from = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
+    return <Navigate to={from && from !== '/' ? from : '/home'} replace />;
   }
-
-  const handleLogin = async (data: LoginForm) => {
-    try {
-      setIsLoading(true);
-      await signIn(data.email, data.password);
-    } catch (error) {
-      // Error is handled in the auth context
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleSignUp = async (data: SignUpForm) => {
-    try {
-      setIsLoading(true);
-      const role = 'laundry_owner';
-      const storeData = {
-        name: data.storeName,
-        address: data.storeAddress || undefined,
-        phone: data.storePhone || undefined
-      };
-      await signUp(data.email, data.password, data.fullName, data.phone, role, storeData);
-    } catch (error) {
-      // Error is handled in the auth context
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   if (loading) {
-    return <PageLoading text="Memuat..." />;
+    return <PageLoading text="Menyiapkan shift..." />;
   }
 
+  const isLockedOut = lockoutSecondsLeft > 0;
+  const isMultiBranchRole = selectedRole === 'owner';
+  const activeBranch =
+    BRANCH_DEFINITIONS.find((b) => b.id === selectedBranchId) || BRANCH_DEFINITIONS[0];
+  const selectedAccount =
+    matchingAccounts.find((a) => a.email === selectedAccountEmail) || matchingAccounts[0] || null;
+  const activeRoleCard = ROLE_CARDS.find((r) => r.role === selectedRole) || ROLE_CARDS[0];
+
+  const handleSelectRole = (role: AppRole) => {
+    setSelectedRole(role);
+    setPassword('');
+    setErrorMsg(null);
+  };
+
+  const handleSelectBranch = (branchId: string) => {
+    setSelectedBranchId(branchId);
+    setPassword('');
+    setErrorMsg(null);
+  };
+
+  const handleSubmitLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isLockedOut) return;
+
+    const targetEmail = (manualEmailMode ? manualEmail : selectedAccount?.email || '').trim();
+    if (!targetEmail) {
+      setErrorMsg('Pilih nama petugas atau masukkan email akun terlebih dahulu.');
+      return;
+    }
+    if (!password) {
+      setErrorMsg('Kata sandi wajib diisi untuk verifikasi keamanan.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      await signIn(targetEmail, password);
+      setFailedAttempts(0);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Kata sandi salah. Silakan periksa kembali.';
+      const nextAttempts = failedAttempts + 1;
+      setFailedAttempts(nextAttempts);
+
+      if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
+        setLockoutSecondsLeft(LOCKOUT_SECONDS);
+        setFailedAttempts(0);
+        setErrorMsg(
+          `Terlalu banyak salah kata sandi (${MAX_FAILED_ATTEMPTS}x). Form dikunci sementara ${LOCKOUT_SECONDS} detik.`
+        );
+      } else {
+        setErrorMsg(`${msg} (Gagal ${nextAttempts}/${MAX_FAILED_ATTEMPTS})`);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResetDemo = () => {
+    authService.resetDemoData();
+    void loadDemoAccounts();
+    setPassword('');
+    setErrorMsg(null);
+    setFailedAttempts(0);
+    setLockoutSecondsLeft(0);
+    toast.success('Data contoh 4 cabang & akun berhasil direset ke kondisi awal!');
+  };
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-background px-4">
-      <Card className="w-full max-w-md">
-        <CardHeader className="text-center">
-          <CardTitle className="text-2xl font-bold">Smart Laundry POS</CardTitle>
-          <CardDescription>Masuk ke akun Anda atau daftar sebagai pemilik toko</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <Tabs defaultValue={defaultTab} className="w-full">
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="login">Masuk</TabsTrigger>
-              <TabsTrigger value="signup">Daftar</TabsTrigger>
-            </TabsList>
-            
-            <TabsContent value="login">
-              <form onSubmit={loginForm.handleSubmit(handleLogin)} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="login-email">Email</Label>
-                  <Input
-                    id="login-email"
-                    type="email"
-                    placeholder="Masukkan email Anda"
-                    {...loginForm.register('email', {
-                      required: 'Email wajib diisi',
-                      pattern: {
-                        value: /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i,
-                        message: 'Alamat email tidak valid'
-                      }
-                    })}
-                  />
-                  {loginForm.formState.errors.email && (
-                    <p className="text-sm text-destructive">{loginForm.formState.errors.email.message}</p>
-                  )}
-                </div>
+    <div className="min-h-screen bg-gradient-to-br from-slate-100 via-blue-50/40 to-slate-100 flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-4xl space-y-5">
+        {/* Clean Brand Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="h-14 w-14 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-md font-black text-2xl tracking-tight">
+              88
+            </div>
+            <div>
+              <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+                Laundry Pro 88
+              </h1>
+              <p className="text-sm text-slate-600 font-medium">
+                Sistem Kasir & Operasional Multi-Cabang • {formatTodayDateID()}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge className="bg-white text-slate-800 border border-slate-200 px-3 py-1.5 text-sm font-mono font-bold shadow-sm">
+              <Clock className="h-4 w-4 mr-1.5 text-blue-600" />
+              {nowClock} WIB
+            </Badge>
+            {isDemoMode && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-10 bg-white text-xs font-bold"
+                onClick={handleResetDemo}
+              >
+                <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                Reset Demo
+              </Button>
+            )}
+          </div>
+        </div>
 
-                <div className="space-y-2">
-                  <Label htmlFor="login-password">Kata Sandi</Label>
-                  <div className="relative">
-                    <Input
-                      id="login-password"
-                      type={showLoginPassword ? "text" : "password"}
-                      placeholder="Masukkan kata sandi Anda"
-                      className="pr-10"
-                      {...loginForm.register('password', {
-                        required: 'Kata sandi wajib diisi',
-                        minLength: {
-                          value: 6,
-                          message: 'Kata sandi minimal 6 karakter'
-                        }
-                      })}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                      onClick={() => setShowLoginPassword(!showLoginPassword)}
-                    >
-                      {showLoginPassword ? (
-                        <EyeOff className="h-4 w-4 text-muted-foreground" />
-                      ) : (
-                        <Eye className="h-4 w-4 text-muted-foreground" />
-                      )}
-                    </Button>
+        {/* Main Card */}
+        <Card className="border-slate-200 shadow-xl rounded-2xl overflow-hidden bg-white">
+          <CardContent className="p-5 sm:p-7 space-y-6">
+            {isDemoMode && !manualEmailMode ? (
+              <form onSubmit={handleSubmitLogin} className="space-y-6">
+                {/* STEP 1: PILIH PERAN (5 PERAN) */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label className="text-sm font-extrabold uppercase tracking-wide text-slate-700">
+                      1. Pilih Peran Tugas Anda
+                    </Label>
+                    <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold">
+                      <Lock className="h-3 w-3 mr-1" />
+                      Wajib Kata Sandi
+                    </Badge>
                   </div>
-                  {loginForm.formState.errors.password && (
-                    <p className="text-sm text-destructive">{loginForm.formState.errors.password.message}</p>
-                  )}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    {ROLE_CARDS.map(({ role, icon: Icon, accent }) => {
+                      const active = selectedRole === role;
+                      return (
+                        <button
+                          key={role}
+                          type="button"
+                          onClick={() => handleSelectRole(role)}
+                          className={`min-h-[76px] rounded-xl border-2 p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-all active:scale-[0.98] ${
+                            active
+                              ? `${accent} shadow-md ring-2 ring-blue-300/60`
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <Icon className="h-6 w-6" />
+                          <span className="text-sm sm:text-base font-extrabold leading-tight">
+                            {ROLE_LABELS[role]}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-sm text-slate-600 bg-slate-50 border rounded-xl px-3.5 py-2.5">
+                    <b>{ROLE_LABELS[selectedRole]}:</b> {ROLE_DESCRIPTIONS[selectedRole]}
+                  </p>
                 </div>
 
-                <Button
-                  type="submit"
-                  className="w-full"
-                  disabled={isLoading}
-                >
-                  {isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  Masuk
-                </Button>
+                {/* STEP 2: PILIH CABANG (4 CABANG) */}
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Label className="text-sm font-extrabold uppercase tracking-wide text-slate-700 flex items-center gap-1.5">
+                      <Building2 className="h-4 w-4 text-blue-600" />
+                      2. Pilih Cabang Bertugas
+                    </Label>
+                    {isMultiBranchRole && (
+                      <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-semibold">
+                        Akses Semua 4 Cabang Aktif
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {BRANCH_DEFINITIONS.map((branch) => {
+                      const active = selectedBranchId === branch.id;
+                      return (
+                        <button
+                          key={branch.id}
+                          type="button"
+                          onClick={() => handleSelectBranch(branch.id)}
+                          className={`min-h-[72px] rounded-xl border-2 p-3 text-left transition-all active:scale-[0.98] ${
+                            active
+                              ? 'border-blue-600 bg-blue-50 shadow-sm'
+                              : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-base font-extrabold text-slate-900">
+                              {branch.shortName}
+                            </span>
+                            <Badge
+                              className={
+                                active
+                                  ? 'bg-blue-600 text-white font-mono'
+                                  : 'bg-slate-100 text-slate-700 font-mono'
+                              }
+                            >
+                              {branch.code}
+                            </Badge>
+                          </div>
+                          <p className="text-xs text-slate-500 mt-1 line-clamp-1">
+                            {branch.address}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* STEP 3: NAMA PETUGAS + KATA SANDI (ABSEN MASUK SHIFT) */}
+                <div className="rounded-2xl border-2 border-blue-200 bg-blue-50/50 p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <UserCheck className="h-5 w-5 text-blue-700" />
+                      <span className="text-sm font-extrabold uppercase tracking-wide text-blue-950">
+                        3. Nama Petugas & Kata Sandi (Absen Masuk)
+                      </span>
+                    </div>
+                    <span className="text-xs font-semibold text-blue-800">
+                      {isMultiBranchRole
+                        ? `Semua 4 Cabang • Jam ${nowClock} WIB`
+                        : `Cabang: ${activeBranch.shortName} (${activeBranch.code}) • Jam ${nowClock} WIB`}
+                    </span>
+                  </div>
+
+                  {errorMsg && (
+                    <div className="rounded-xl border-2 border-rose-300 bg-rose-50 p-3 flex items-start gap-2 text-xs sm:text-sm text-rose-900 font-semibold">
+                      <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                      <span>{errorMsg}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                    {/* Nama Petugas (Terdaftar di Karyawan & Akses) */}
+                    <div className="sm:col-span-6 space-y-1.5">
+                      <Label htmlFor="staff-select" className="text-xs font-bold text-slate-700">
+                        Nama Petugas Bertugas
+                      </Label>
+                      <Select
+                        value={selectedAccount?.email || ''}
+                        onValueChange={(val) => {
+                          setSelectedAccountEmail(val);
+                          setPassword('');
+                          setErrorMsg(null);
+                        }}
+                      >
+                        <SelectTrigger
+                          id="staff-select"
+                          className="h-12 text-base font-bold bg-white"
+                        >
+                          <SelectValue placeholder="Pilih nama petugas..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {matchingAccounts.map((acc) => {
+                            const accCode = acc.store_id
+                              ? getBranchCodeByStore(acc.store_id)
+                              : 'ALL';
+                            return (
+                              <SelectItem key={acc.id} value={acc.email}>
+                                <span className="font-bold">
+                                  {acc.full_name || acc.email}
+                                </span>{' '}
+                                <span className="text-xs text-slate-500">
+                                  ({accCode})
+                                </span>
+                              </SelectItem>
+                            );
+                          })}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    {/* Kata Sandi Wajib */}
+                    <div className="sm:col-span-6 space-y-1.5">
+                      <Label htmlFor="shift-password" className="text-xs font-bold text-slate-700">
+                        Kata Sandi Petugas *
+                      </Label>
+                      <div className="relative">
+                        <Lock className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <Input
+                          id="shift-password"
+                          type={showPassword ? 'text' : 'password'}
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            if (errorMsg) setErrorMsg(null);
+                          }}
+                          placeholder="Ketik kata sandi..."
+                          className="h-12 pl-10 pr-11 text-base font-semibold bg-white"
+                          disabled={submitting || isLockedOut}
+                          required
+                        />
+                        <button
+                          type="button"
+                          aria-label={showPassword ? 'Sembunyikan sandi' : 'Tampilkan sandi'}
+                          onClick={() => setShowPassword((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 p-1"
+                        >
+                          {showPassword ? (
+                            <EyeOff className="h-5 w-5" />
+                          ) : (
+                            <Eye className="h-5 w-5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Submit Button */}
+                    <div className="sm:col-span-12 pt-1">
+                      <Button
+                        type="submit"
+                        disabled={submitting || isLockedOut || !selectedAccount}
+                        className="w-full h-14 text-base sm:text-lg font-extrabold bg-blue-600 hover:bg-blue-700 text-white shadow-md rounded-xl"
+                      >
+                        {submitting ? (
+                          <Loader2 className="h-5 w-5 mr-2 animate-spin" />
+                        ) : isLockedOut ? (
+                          <Lock className="h-5 w-5 mr-2" />
+                        ) : (
+                          <UserCheck className="h-5 w-5 mr-2" />
+                        )}
+                        {isLockedOut
+                          ? `Terkunci Sementara (${lockoutSecondsLeft} dtk)`
+                          : `Absen Masuk sebagai ${selectedAccount?.full_name || ROLE_LABELS[selectedRole]}`}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Subtle Demo Hint + Accountability */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+                    <span className="flex items-center gap-1.5">
+                      <KeyRound className="h-3.5 w-3.5 text-blue-600" />
+                      Lupa kata sandi? Minta <b>Owner</b> reset di menu <b>Karyawan & Akses</b>.
+                    </span>
+                    <Badge variant="outline" className="bg-white font-mono text-[11px] text-slate-700">
+                      Sandi demo {ROLE_LABELS[selectedRole]}: <b>{activeRoleCard.demoPassHint}</b>
+                    </Badge>
+                  </div>
+                </div>
+
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setManualEmailMode(true);
+                      setErrorMsg(null);
+                      setPassword('');
+                    }}
+                    className="text-xs text-slate-500 hover:text-slate-800 underline"
+                  >
+                    Masuk manual pakai Email & Kata Sandi (Akun Karyawan / Supabase)
+                  </button>
+                </div>
               </form>
-            </TabsContent>
-            
-            <TabsContent value="signup">
-              <form onSubmit={signUpForm.handleSubmit(handleSignUp)} className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="signup-fullname">Nama Lengkap</Label>
-                  <Input
-                    id="signup-fullname"
-                    type="text"
-                    placeholder="Masukkan nama lengkap Anda"
-                    {...signUpForm.register('fullName', {
-                      required: 'Nama lengkap wajib diisi'
-                    })}
-                  />
-                  {signUpForm.formState.errors.fullName && (
-                    <p className="text-sm text-destructive">{signUpForm.formState.errors.fullName.message}</p>
-                  )}
+            ) : (
+              /* Standard Email & Password Login (Production Supabase or Manual Email Entry) */
+              <div className="max-w-md mx-auto space-y-5 py-2">
+                <div className="text-center space-y-1">
+                  <h2 className="text-xl font-bold text-slate-900">Masuk dengan Email & Kata Sandi</h2>
+                  <p className="text-sm text-slate-500">
+                    Masukkan email dan kata sandi akun Laundry Pro 88 Anda
+                  </p>
                 </div>
 
-                <div className="space-y-2">
-                  <Label htmlFor="signup-email">Email</Label>
-                  <Input
-                    id="signup-email"
-                    type="email"
-                    placeholder="Masukkan email Anda"
-                    {...signUpForm.register('email', {
-                      required: 'Email wajib diisi',
-                      pattern: {
-                        value: /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i,
-                        message: 'Alamat email tidak valid'
-                      }
-                    })}
-                  />
-                  {signUpForm.formState.errors.email && (
-                    <p className="text-sm text-destructive">{signUpForm.formState.errors.email.message}</p>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <Label htmlFor="signup-phone">Nomor Telepon</Label>
-                  <Input
-                    id="signup-phone"
-                    type="tel"
-                    placeholder="Masukkan nomor telepon Anda"
-                    {...signUpForm.register('phone', {
-                      required: 'Nomor telepon wajib diisi'
-                    })}
-                  />
-                  {signUpForm.formState.errors.phone && (
-                    <p className="text-sm text-destructive">{signUpForm.formState.errors.phone.message}</p>
-                  )}
-                </div>
-                
-                <div className="space-y-2">
-                  <Label htmlFor="signup-password">Kata Sandi</Label>
-                  <div className="relative">
-                    <Input
-                      id="signup-password"
-                      type={showSignupPassword ? "text" : "password"}
-                      placeholder="Buat kata sandi"
-                      className="pr-10"
-                      {...signUpForm.register('password', {
-                        required: 'Kata sandi wajib diisi',
-                        minLength: {
-                          value: 6,
-                          message: 'Kata sandi minimal 6 karakter'
-                        }
-                      })}
-                    />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="absolute right-0 top-0 h-full px-3 py-2 hover:bg-transparent"
-                      onClick={() => setShowSignupPassword(!showSignupPassword)}
-                    >
-                      {showSignupPassword ? (
-                        <EyeOff className="h-4 w-4 text-muted-foreground" />
-                      ) : (
-                        <Eye className="h-4 w-4 text-muted-foreground" />
-                      )}
-                    </Button>
+                {errorMsg && (
+                  <div className="rounded-xl border-2 border-rose-300 bg-rose-50 p-3 flex items-start gap-2 text-xs sm:text-sm text-rose-900 font-semibold">
+                    <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{errorMsg}</span>
                   </div>
-                  {signUpForm.formState.errors.password && (
-                    <p className="text-sm text-destructive">{signUpForm.formState.errors.password.message}</p>
-                  )}
-                </div>
+                )}
 
-                <div className="space-y-2">
-                  <Label htmlFor="signup-store-name">Nama Toko</Label>
-                  <Input
-                    id="signup-store-name"
-                    type="text"
-                    placeholder="Masukkan nama toko Anda"
-                    {...signUpForm.register('storeName', {
-                      required: 'Nama toko wajib diisi'
-                    })}
-                  />
-                  {signUpForm.formState.errors.storeName && (
-                    <p className="text-sm text-destructive">{signUpForm.formState.errors.storeName.message}</p>
-                  )}
-                </div>
+                <form onSubmit={handleSubmitLogin} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="manual-email" className="font-bold">
+                      Email
+                    </Label>
+                    <div className="relative">
+                      <Mail className="h-5 w-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <Input
+                        id="manual-email"
+                        type="email"
+                        value={manualEmail}
+                        onChange={(e) => {
+                          setManualEmail(e.target.value);
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        className="h-12 pl-11 text-base"
+                        placeholder="nama@laundrypro88.id"
+                        disabled={submitting || isLockedOut}
+                        required
+                      />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="manual-password" className="font-bold">
+                      Kata Sandi
+                    </Label>
+                    <div className="relative">
+                      <Lock className="h-5 w-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <Input
+                        id="manual-password"
+                        type={showPassword ? 'text' : 'password'}
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          if (errorMsg) setErrorMsg(null);
+                        }}
+                        className="h-12 pl-11 pr-11 text-base"
+                        placeholder="Masukkan kata sandi"
+                        disabled={submitting || isLockedOut}
+                        required
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 p-1"
+                      >
+                        {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                      </button>
+                    </div>
+                  </div>
+                  <Button
+                    type="submit"
+                    disabled={submitting || isLockedOut}
+                    className="w-full h-12 text-base font-bold bg-blue-600 hover:bg-blue-700 rounded-xl"
+                  >
+                    {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                    {isLockedOut ? `Terkunci (${lockoutSecondsLeft} dtk)` : 'Masuk & Catat Absen Shift'}
+                  </Button>
+                </form>
 
-                <Collapsible open={showStoreDetails} onOpenChange={setShowStoreDetails}>
-                  <CollapsibleTrigger asChild>
+                {isDemoMode && (
+                  <div className="text-center">
                     <button
                       type="button"
-                      className="flex w-full items-center justify-between rounded-md py-2 text-sm font-medium text-muted-foreground hover:text-foreground"
+                      onClick={() => {
+                        setManualEmailMode(false);
+                        setErrorMsg(null);
+                        setPassword('');
+                      }}
+                      className="text-sm font-semibold text-blue-700 hover:underline"
                     >
-                      <span>Detail toko (opsional)</span>
-                      <ChevronDown
-                        className={`h-4 w-4 transition-transform duration-200 ${showStoreDetails ? 'rotate-180' : ''}`}
-                      />
+                      ← Kembali ke Pilihan Peran, Cabang & Nama Petugas
                     </button>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="space-y-4 pt-2">
-                    <div className="space-y-2">
-                      <Label htmlFor="signup-store-address">Alamat Toko</Label>
-                      <Input
-                        id="signup-store-address"
-                        type="text"
-                        placeholder="Masukkan alamat toko Anda (opsional)"
-                        {...signUpForm.register('storeAddress')}
-                      />
-                    </div>
-
-                    <div className="space-y-2">
-                      <Label htmlFor="signup-store-phone">Nomor Telepon Toko</Label>
-                      <Input
-                        id="signup-store-phone"
-                        type="tel"
-                        placeholder="Masukkan nomor telepon toko Anda (opsional)"
-                        {...signUpForm.register('storePhone')}
-                      />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      Bisa dilengkapi nanti di Pengaturan Toko.
-                    </p>
-                  </CollapsibleContent>
-                </Collapsible>
-
-                <Button
-                  type="submit"
-                  className="w-full"
-                  disabled={isLoading}
-                >
-                  {isLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-                  Daftar Gratis
-                </Button>
-              </form>
-            </TabsContent>
-          </Tabs>
-
-          {/* Google sign-in (shared by both tabs; hidden when not configured) */}
-          <GoogleLoginButton />
-        </CardContent>
-        <CardFooter className="text-center">
-          <p className="text-sm text-muted-foreground">
-            Akses aman ke sistem manajemen laundry Anda
-          </p>
-        </CardFooter>
-      </Card>
+                  </div>
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 };

@@ -5,6 +5,8 @@ import { useStore } from '@/contexts/StoreContext';
 import { useToast } from './use-toast';
 import { offlineDb } from '@/lib/offlineDb';
 
+import type { IroningGroup88, ServiceCategoryGroup88 } from '@/types/laundryPro88';
+
 // Service data interface matching the database schema
 export interface ServiceData {
   id: string;
@@ -12,7 +14,12 @@ export interface ServiceData {
   name: string;
   description?: string;
   category: 'wash' | 'dry' | 'special' | 'ironing' | 'folding' | 'detergent' | 'perfume' | 'softener' | 'other_goods';
+  category_name?: string | null;
   item_type?: 'service' | 'product';
+  service_category_group?: ServiceCategoryGroup88 | null;
+  count_ironing?: boolean | null;
+  ironing_group?: IroningGroup88 | null;
+  package_weight_kg?: number | null;
   unit_price?: number;
   kilo_price?: number;
   supports_unit: boolean;
@@ -29,7 +36,12 @@ export interface ServiceFormData {
   name: string;
   description?: string;
   category: 'wash' | 'dry' | 'special' | 'ironing' | 'folding' | 'detergent' | 'perfume' | 'softener' | 'other_goods';
+  category_name?: string;
+  service_category_group?: string;
   item_type?: 'service' | 'product';
+  package_weight_kg?: number | null;
+  count_ironing?: boolean | null;
+  ironing_group?: IroningGroup88 | null;
   unit_price?: number;
   kilo_price?: number;
   supports_unit: boolean;

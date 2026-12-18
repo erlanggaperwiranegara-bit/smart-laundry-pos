@@ -21,7 +21,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [loading, setLoading] = useState(true);
   const [isSwitching, setIsSwitching] = useState(false);
   const { toast } = useToast();
-  const { user } = useAuth(); // Get user from AuthContext
+  const { user, loading: authLoading } = useAuth(); // Get user and auth hydration state from AuthContext
 
   // Determine isOwner based on current store's ownership, not global user role
   const isOwner = currentStore?.is_owner ?? false;
@@ -166,38 +166,24 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  // Listen for user authentication changes (wait for async Supabase Auth hydration first)
   useEffect(() => {
-    if (authService.isAuthenticated()) {
-      refreshStores();
-    } else {
-      setLoading(false);
+    if (authLoading) {
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
-  // Listen for user authentication changes
-  useEffect(() => {
     if (user) {
-      // User just logged in, refresh stores
+      // User is authenticated, refresh stores
       refreshStores();
     } else {
-      // User logged out, reset store context
+      // User is signed out, reset store context
       setCurrentStore(null);
       setUserStores([]);
       setLoading(false);
       persistStoreId(null); // Clear persisted store on logout
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id]); // Only depend on user ID, not the entire user object
-
-  // Reset store context when user logs out (backup check)
-  useEffect(() => {
-    if (!authService.isAuthenticated()) {
-      setCurrentStore(null);
-      setUserStores([]);
-      persistStoreId(null); // Clear persisted store on logout
-    }
-  }, []);
+  }, [authLoading, user?.id]);
 
   const value: StoreContextType = {
     currentStore,

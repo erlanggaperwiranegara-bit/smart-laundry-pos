@@ -30,6 +30,10 @@ export const useCreateOrderWithNotifications = () => {
       if (isCreatingRef.current) {
         throw new Error('Order creation already in progress');
       }
+      if (!currentStore?.store_id) {
+        throw new Error('No store selected');
+      }
+      const storeId = currentStore.store_id;
       isCreatingRef.current = true;
       
       try {
@@ -52,7 +56,7 @@ export const useCreateOrderWithNotifications = () => {
           payment_notes: orderData.payment_notes,
           order_date: orderData.order_date || new Date().toISOString(),
           estimated_completion: orderData.estimated_completion,
-          store_id: currentStore?.store_id,
+          store_id: storeId,
         })
         .select()
         .single();
@@ -62,6 +66,7 @@ export const useCreateOrderWithNotifications = () => {
       // Then insert order items
       const orderItems = orderData.items.map(item => ({
         order_id: order.id,
+        store_id: storeId,
         service_name: item.service_name,
         service_price: item.service_price,
         quantity: Math.ceil(item.quantity),
@@ -253,6 +258,10 @@ export const useUpdateOrderStatusWithNotifications = () => {
       pointsRedeemed?: number;
       discountAmount?: number;
     }) => {
+      if (!currentStore?.store_id) {
+        throw new Error('No store selected');
+      }
+
       // Fetch current order data for WhatsApp notification
       const { data: orderData } = await supabase
         .from('orders')
@@ -269,6 +278,8 @@ export const useUpdateOrderStatusWithNotifications = () => {
           )
         `)
         .eq('id', orderId)
+        .eq('store_id', currentStore.store_id)
+        .eq('order_items.store_id', currentStore.store_id)
         .single();
 
       // Explicitly check if orderData exists, throw if not found
@@ -415,7 +426,8 @@ export const useUpdateOrderStatusWithNotifications = () => {
       const { error } = await supabase
         .from('orders')
         .update(updateData)
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('store_id', currentStore.store_id);
 
       if (error) throw error;
 

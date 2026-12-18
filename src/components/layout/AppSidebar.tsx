@@ -50,13 +50,14 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { AddCustomerDialog } from '@/components/pos/AddCustomerDialog';
 import { ChangePasswordDialog } from '@/components/auth/ChangePasswordDialog';
+import { ROLE_LABELS } from '@/types/laundryPro88';
 
 // Constants for display truncation
 const USER_INITIALS_MAX_LENGTH = 2;
 const STORE_NAME_MAX_LENGTH = 10;
 
 export const AppSidebar: React.FC = () => {
-  const { user, signOut } = useAuth();
+  const { user, appRole, signOut } = useAuth();
   const { currentStore, isOwner } = useStore();
   const navigate = useNavigate();
   const location = useLocation();
@@ -148,11 +149,11 @@ export const AppSidebar: React.FC = () => {
       <SidebarHeader className="border-b border-sidebar-border">
         <div className="flex items-center gap-3 px-2 py-2">
           <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center flex-shrink-0">
-            <span className="text-white font-bold text-sm">SL</span>
+            <span className="text-white font-bold text-sm">88</span>
           </div>
           <div className="flex-1 min-w-0">
-            <h1 className="text-base font-semibold text-gray-900 truncate">Smart Laundry</h1>
-            <p className="text-xs text-muted-foreground truncate">Point of Sale</p>
+            <h1 className="text-base font-semibold text-gray-900 truncate">Laundry Pro 88</h1>
+            <p className="text-xs text-muted-foreground truncate">SOP Multi-Cabang</p>
           </div>
         </div>
       </SidebarHeader>
@@ -284,7 +285,7 @@ export const AppSidebar: React.FC = () => {
                       {user.full_name || user.email?.split('@')[0] || 'User'}
                     </span>
                     <span className="text-xs text-muted-foreground truncate w-full">
-                      {user.role === 'laundry_owner' ? 'Pemilik' : 'Karyawan'}
+                      {ROLE_LABELS[appRole]}
                     </span>
                   </div>
                   {currentStore && (

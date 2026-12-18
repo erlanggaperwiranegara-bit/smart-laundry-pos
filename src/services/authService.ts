@@ -1,4 +1,7 @@
+import { createClient, type AuthChangeEvent, type Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
+import type { Database } from '@/integrations/supabase/types';
+import type { AppRole } from '@/types/laundryPro88';
 
 export interface User {
   id: string;
@@ -6,23 +9,26 @@ export interface User {
   full_name?: string;
   phone?: string;
   role: 'staff' | 'laundry_owner';
+  app_role?: AppRole;
   store_id?: string;
   is_active: boolean;
 }
 
-export interface AuthSession {
-  user: User;
-  token: string;
-  expires_at: number;
-}
+const LEGACY_SESSION_STORAGE_KEY = 'auth_session';
+
+type SupabaseClientInternals = {
+  supabaseUrl?: string;
+  supabaseKey?: string;
+};
 
 class AuthService {
   private static instance: AuthService;
-  private session: AuthSession | null = null;
+  private supabaseSession: Session | null = null;
+  private currentUser: User | null = null;
 
   private constructor() {
-    // Load session from localStorage on initialization
-    this.loadSession();
+    // Purge any leftover custom-auth session from older app versions.
+    this.purgeLegacyStorage();
   }
 
   static getInstance(): AuthService {
@@ -32,102 +38,254 @@ class AuthService {
     return AuthService.instance;
   }
 
-  private saveSession(session: AuthSession): void {
-    localStorage.setItem('auth_session', JSON.stringify(session));
-    this.session = session;
-  }
-
-  private loadSession(): void {
+  purgeLegacyStorage(): void {
     try {
-      const stored = localStorage.getItem('auth_session');
-      if (stored) {
-        const session = JSON.parse(stored) as AuthSession;
-        // Check if session is still valid
-        if (Date.now() < session.expires_at) {
-          this.session = session;
-        } else {
-          this.clearSession();
-        }
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
       }
-    } catch (error) {
-      console.error('Error loading session:', error);
-      this.clearSession();
+    } catch {
+      // Ignore storage access errors in restricted/private environments.
     }
   }
 
-  private clearSession(): void {
-    localStorage.removeItem('auth_session');
-    this.session = null;
+  /**
+   * Synchronizes the in-memory Supabase Auth session and resolved public.users profile.
+   * Never persists custom session payloads or credentials to localStorage.
+   */
+  setSessionState(session: Session | null, user: User | null): void {
+    this.supabaseSession = session;
+    this.currentUser = user;
   }
 
-  private generateToken(): string {
-    return Math.random().toString(36).substring(2) + Date.now().toString(36);
+  /**
+   * Creates a non-persisted Supabase client so an owner can register a staff
+   * account without overwriting the owner's active Supabase Auth session.
+   */
+  private createEphemeralAuthClient() {
+    const internals = supabase as unknown as SupabaseClientInternals;
+    const url = internals.supabaseUrl || (import.meta.env.VITE_SUPABASE_URL as string | undefined);
+    const key =
+      internals.supabaseKey ||
+      (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ||
+      (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined);
+
+    if (!url || !key) {
+      throw new Error('Supabase configuration is unavailable');
+    }
+
+    return createClient<Database>(url, key, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      },
+    });
   }
 
-  async signUp(email: string, password: string, fullName?: string, phone?: string, role: 'staff' | 'laundry_owner' = 'staff', storeData?: { name: string; address?: string; phone?: string; }, setSession: boolean = true): Promise<User> {
+  private mapProfileRow(row: {
+    id: string;
+    email: string;
+    full_name?: string | null;
+    phone?: string | null;
+    role: string;
+    app_role?: AppRole | null;
+    store_id?: string | null;
+    is_active: boolean;
+  }): User {
+    const mapped: User = {
+      id: row.id,
+      email: row.email,
+      full_name: row.full_name ?? undefined,
+      phone: row.phone ?? undefined,
+      role: row.role as 'staff' | 'laundry_owner',
+      store_id: row.store_id ?? undefined,
+      is_active: row.is_active,
+    };
+    if (row.app_role) {
+      mapped.app_role = row.app_role;
+    }
+    return mapped;
+  }
+
+  async fetchUserProfile(authUserId: string): Promise<User | null> {
+    const { data, error } = await supabase
+      .from('users')
+      .select('id, email, full_name, phone, role, app_role, store_id, is_active')
+      .eq('id', authUserId)
+      .maybeSingle();
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    if (!data) {
+      return null;
+    }
+
+    const user = this.mapProfileRow(data as Parameters<AuthService['mapProfileRow']>[0]);
+
+    if (!user.is_active) {
+      await supabase.auth.signOut();
+      this.setSessionState(null, null);
+      throw new Error('Account is inactive');
+    }
+
+    return user;
+  }
+
+  async getSupabaseSession(): Promise<Session | null> {
+    const { data, error } = await supabase.auth.getSession();
+    if (error) {
+      console.error('Error getting Supabase session:', error);
+      return null;
+    }
+    return data.session;
+  }
+
+  async hydrateSession(session: Session | null): Promise<User | null> {
+    if (!session?.user) {
+      this.setSessionState(null, null);
+      return null;
+    }
+
+    const profile = await this.fetchUserProfile(session.user.id);
+    if (!profile) {
+      await supabase.auth.signOut();
+      this.setSessionState(null, null);
+      return null;
+    }
+
+    this.setSessionState(session, profile);
+    return profile;
+  }
+
+  onAuthStateChange(
+    callback: (event: AuthChangeEvent, session: Session | null) => void
+  ) {
+    return supabase.auth.onAuthStateChange(callback);
+  }
+
+  private async requireAuthenticatedSession(): Promise<Session> {
+    const { data, error } = await supabase.auth.getSession();
+    if (error || !data.session?.user) {
+      this.setSessionState(null, null);
+      throw new Error('User not authenticated');
+    }
+    this.supabaseSession = data.session;
+    return data.session;
+  }
+
+  private async requireAuthenticatedUserId(): Promise<string> {
+    const session = await this.requireAuthenticatedSession();
+    return session.user.id;
+  }
+
+  async signUp(
+    email: string,
+    password: string,
+    fullName?: string,
+    phone?: string,
+    role: 'staff' | 'laundry_owner' = 'staff',
+    storeData?: { name: string; address?: string; phone?: string },
+    setSession: boolean = true
+  ): Promise<User> {
     try {
-      const { data, error } = await supabase.rpc('create_user', {
-        user_email: email,
-        user_password: password,
-        user_full_name: fullName || null,
-        user_phone: phone || null,
-        user_role: role
+      const normalizedEmail = email.trim();
+      const metadata = {
+        full_name: fullName || null,
+        phone: phone || null,
+        role,
+      };
+
+      // Owner creating a staff account: use a non-persisted client so the
+      // owner's active Supabase Auth session is not replaced.
+      if (!setSession) {
+        const demoRegisterStaff = (
+          supabase as unknown as {
+            _demoRegisterStaff?: (args: {
+              email: string;
+              password: string;
+              options?: { data?: Record<string, unknown> };
+            }) => Promise<{ data: { user: { id: string; email?: string } | null }; error: { message: string } | null }>;
+          }
+        )._demoRegisterStaff;
+
+        const { data, error } = demoRegisterStaff
+          ? await demoRegisterStaff({
+              email: normalizedEmail,
+              password,
+              options: { data: metadata },
+            })
+          : await this.createEphemeralAuthClient().auth.signUp({
+              email: normalizedEmail,
+              password,
+              options: { data: metadata },
+            });
+
+        if (error) {
+          throw new Error(error.message);
+        }
+
+        const createdAuthUser = data.user;
+        if (!createdAuthUser) {
+          throw new Error('Failed to create user account');
+        }
+
+        // The on_auth_user_created trigger creates public.users with id = auth.users.id.
+        const { data: profileData } = await supabase
+          .from('users')
+          .select('id, email, full_name, phone, role, store_id, is_active')
+          .eq('id', createdAuthUser.id)
+          .maybeSingle();
+
+        if (profileData) {
+          return this.mapProfileRow(profileData);
+        }
+
+        return {
+          id: createdAuthUser.id,
+          email: createdAuthUser.email || normalizedEmail,
+          full_name: fullName,
+          phone,
+          role,
+          store_id: undefined,
+          is_active: true,
+        };
+      }
+
+      // Self-signup flow (owner registration)
+      const { data, error } = await supabase.auth.signUp({
+        email: normalizedEmail,
+        password,
+        options: { data: metadata },
       });
 
       if (error) {
         throw new Error(error.message);
       }
 
-      // Fetch the created user
-      const { data: userData, error: fetchError } = await supabase
-        .from('users')
-        .select('id, email, full_name, phone, role, store_id, is_active')
-        .eq('id', data)
-        .single();
-
-      if (fetchError) {
-        throw new Error(fetchError.message);
+      if (!data.user) {
+        throw new Error('Failed to create user account');
       }
 
-      let storeId = userData.store_id;
+      if (!data.session) {
+        throw new Error(
+          'Pendaftaran berhasil. Silakan verifikasi email Anda sebelum masuk.'
+        );
+      }
 
-      // If owner signup and store data provided, create store (owner_id will be set by RPC)
-      // Note: For owners, we keep users.store_id NULL and track ownership via stores.owner_id
+      const user = await this.fetchUserProfile(data.user.id);
+      if (!user) {
+        await supabase.auth.signOut();
+        this.setSessionState(null, null);
+        throw new Error('User profile was not initialized');
+      }
+
+      this.setSessionState(data.session, user);
+
+      // If owner signup and store data provided, create store (owner_id = auth.uid())
       if (role === 'laundry_owner' && storeData && storeData.name) {
-        try {
-          // createStoreForUser RPC will set stores.owner_id = userData.id
-          const newStoreId = await this.createStoreForUser(userData.id, storeData);
-          // Do NOT update users.store_id for owners - keep it null per multi-tenant design
-        } catch (storeError) {
-          // If store creation fails, remove the created user record to avoid orphan
-          try {
-            await supabase.from('users').delete().eq('id', userData.id);
-          } catch (cleanupErr) {
-            console.error('Cleanup failed after store creation failure:', cleanupErr);
-          }
-          throw new Error(storeError instanceof Error ? storeError.message : String(storeError));
-        }
-      }
-
-      const user: User = {
-        id: userData.id,
-        email: userData.email,
-        full_name: userData.full_name,
-        phone: userData.phone,
-        role: userData.role as 'staff' | 'laundry_owner',
-        store_id: storeId,
-        is_active: userData.is_active
-      };
-
-      // Create session (only if caller wants to set it)
-      if (setSession) {
-        const session: AuthSession = {
-          user,
-          token: this.generateToken(),
-          expires_at: Date.now() + (24 * 60 * 60 * 1000) // 24 hours
-        };
-
-        this.saveSession(session);
+        await this.createStoreForUser(user.id, storeData);
       }
 
       return user;
@@ -139,46 +297,28 @@ class AuthService {
 
   async signIn(email: string, password: string): Promise<User> {
     try {
-      const { data, error } = await supabase.rpc('verify_user_credentials', {
-        user_email: email,
-        user_password: password
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
       });
 
       if (error) {
         throw new Error(error.message);
       }
 
-      if (!data || data.length === 0) {
+      if (!data.session || !data.user) {
         throw new Error('Invalid email or password');
       }
 
-      const userData = data[0];
-      
-      // Get store_id from users table
-      const { data: userStoreData } = await supabase
-        .from('users')
-        .select('store_id')
-        .eq('id', userData.user_id)
-        .single();
-      
-      const user: User = {
-        id: userData.user_id,
-        email: userData.email,
-        full_name: userData.full_name,
-        phone: userData.phone,
-        role: userData.role as 'staff' | 'laundry_owner',
-        store_id: userStoreData?.store_id,
-        is_active: userData.is_active
-      };
+      const user = await this.fetchUserProfile(data.user.id);
+      if (!user) {
+        await supabase.auth.signOut();
+        this.setSessionState(null, null);
+        throw new Error('User profile not found');
+      }
 
-      // Create session
-      const session: AuthSession = {
-        user,
-        token: this.generateToken(),
-        expires_at: Date.now() + (24 * 60 * 60 * 1000) // 24 hours
-      };
-
-      this.saveSession(session);
+      this.purgeLegacyStorage();
+      this.setSessionState(data.session, user);
       return user;
     } catch (error) {
       console.error('Sign in error:', error);
@@ -186,74 +326,43 @@ class AuthService {
     }
   }
 
-  // Decode a JWT payload (base64url) without verifying the signature.
-  // Used to read the Google ID token claims client-side.
-  private decodeJwtPayload(token: string): Record<string, unknown> {
-    const payload = token.split('.')[1];
-    if (!payload) {
-      throw new Error('Invalid token');
-    }
-    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const json = decodeURIComponent(
-      atob(base64)
-        .split('')
-        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-        .join('')
-    );
-    return JSON.parse(json);
-  }
-
   async signInWithGoogle(credential: string): Promise<User> {
     try {
-      const claims = this.decodeJwtPayload(credential);
-      const email = claims.email as string | undefined;
-      const name = (claims.name as string | undefined) ?? null;
-      const sub = (claims.sub as string | undefined) ?? null;
-
-      if (!email) {
-        throw new Error('Google account did not return an email');
-      }
-
-      const { data, error } = await supabase.rpc('signin_with_google', {
-        google_email: email,
-        google_name: name,
-        google_sub: sub,
+      const { data, error } = await supabase.auth.signInWithIdToken({
+        provider: 'google',
+        token: credential,
       });
 
       if (error) {
         throw new Error(error.message);
       }
 
-      if (!data || data.length === 0) {
+      if (!data.session || !data.user) {
         throw new Error('Google sign-in failed');
       }
 
-      const userData = data[0];
+      const user = await this.fetchUserProfile(data.user.id);
+      if (!user) {
+        await supabase.auth.signOut();
+        this.setSessionState(null, null);
+        throw new Error('User profile not found');
+      }
 
-      // Resolve store_id (staff have it on the user row; owners track via stores.owner_id).
-      const { data: userStoreData } = await supabase
-        .from('users')
-        .select('store_id')
-        .eq('id', userData.user_id)
-        .single();
+      this.purgeLegacyStorage();
+      this.setSessionState(data.session, user);
 
-      const user: User = {
-        id: userData.user_id,
-        email: userData.email,
-        full_name: userData.full_name,
-        phone: userData.phone,
-        role: userData.role as 'staff' | 'laundry_owner',
-        store_id: userStoreData?.store_id,
-        is_active: userData.is_active,
-      };
+      // Preserve starter-store onboarding for brand-new Google owners
+      if (user.role === 'laundry_owner') {
+        const existingStores = await this.getUserStores();
+        if (!existingStores || existingStores.length === 0) {
+          const fallbackName =
+            user.full_name?.trim() || user.email.split('@')[0] || 'Laundry';
+          await this.createStoreForUser(user.id, {
+            name: `Toko ${fallbackName}`,
+          });
+        }
+      }
 
-      const session: AuthSession = {
-        user,
-        token: this.generateToken(),
-        expires_at: Date.now() + 24 * 60 * 60 * 1000, // 24 hours
-      };
-
-      this.saveSession(session);
       return user;
     } catch (error) {
       console.error('Google sign in error:', error);
@@ -261,31 +370,78 @@ class AuthService {
     }
   }
 
-  signOut(): void {
-    this.clearSession();
+  async signOut(): Promise<void> {
+    const { error } = await supabase.auth.signOut();
+    this.setSessionState(null, null);
+    this.purgeLegacyStorage();
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  async switchDemoRole(
+    appRole: AppRole,
+    storeId?: string,
+    staffName?: string
+  ): Promise<User> {
+    const demoSwitch = (
+      supabase as unknown as {
+        _demoSwitchRole?: (
+          role: AppRole,
+          storeId?: string,
+          staffName?: string
+        ) => Promise<{ user: any; session: Session }>;
+      }
+    )._demoSwitchRole;
+
+    if (!demoSwitch) {
+      throw new Error('Mode demo tidak aktif');
+    }
+
+    const { user: rawUser, session } = await demoSwitch(appRole, storeId, staffName);
+    const mapped = this.mapProfileRow(rawUser);
+    this.setSessionState(session, mapped);
+    return mapped;
+  }
+
+  resetDemoData(): void {
+    const fn = (supabase as unknown as { _demoResetData?: () => void })._demoResetData;
+    fn?.();
   }
 
   getCurrentUser(): User | null {
-    return this.session?.user || null;
+    return this.currentUser;
   }
 
-  getSession(): AuthSession | null {
-    return this.session;
+  getSession(): Session | null {
+    return this.supabaseSession;
   }
 
   isAuthenticated(): boolean {
-    return this.session !== null && Date.now() < this.session.expires_at;
+    if (!this.supabaseSession || !this.currentUser) {
+      return false;
+    }
+    if (
+      typeof this.supabaseSession.expires_at === 'number' &&
+      this.supabaseSession.expires_at * 1000 <= Date.now()
+    ) {
+      return false;
+    }
+    return true;
   }
 
   // Store management methods
-  private async createStoreForUser(userId: string, storeData: { name: string; address?: string; phone?: string; }): Promise<string> {
+  private async createStoreForUser(
+    userId: string,
+    storeData: { name: string; address?: string; phone?: string }
+  ): Promise<string> {
     const { data, error } = await supabase.rpc('create_store', {
       user_id: userId,
       store_name: storeData.name,
-      store_description: `Store owned by user`,
+      store_description: 'Store owned by user',
       store_address: storeData.address ?? null,
       store_phone: storeData.phone ?? null,
-      store_email: null
+      store_email: null,
     });
 
     if (error) {
@@ -293,7 +449,6 @@ class AuthService {
       throw new Error(error.message);
     }
 
-    // RPC returns the created store UUID
     return data as string;
   }
 
@@ -304,17 +459,15 @@ class AuthService {
     phone?: string;
     email?: string;
   }): Promise<string> {
-    if (!this.isAuthenticated()) {
-      throw new Error('User not authenticated');
-    }
+    const userId = await this.requireAuthenticatedUserId();
 
     const { data, error } = await supabase.rpc('create_store', {
-      user_id: this.session!.user.id,
+      user_id: userId,
       store_name: storeData.name,
       store_description: storeData.description,
       store_address: storeData.address,
       store_phone: storeData.phone,
-      store_email: storeData.email
+      store_email: storeData.email,
     });
 
     if (error) {
@@ -328,14 +481,10 @@ class AuthService {
     storeId: string,
     storeData: { name: string; address?: string | null; phone?: string | null }
   ): Promise<void> {
-    if (!this.isAuthenticated()) {
-      throw new Error('User not authenticated');
-    }
+    const userId = await this.requireAuthenticatedUserId();
 
-    // Uses a SECURITY DEFINER RPC because RLS blocks direct stores updates under
-    // the app's custom auth (auth.uid() is null).
     const { error } = await supabase.rpc('update_store', {
-      user_id: this.session!.user.id,
+      user_id: userId,
       target_store_id: storeId,
       store_name: storeData.name,
       store_address: storeData.address ?? null,
@@ -347,13 +496,76 @@ class AuthService {
     }
   }
 
-  async setStoreWaSender(storeId: string, senderId: string | null): Promise<void> {
-    if (!this.isAuthenticated()) {
-      throw new Error('User not authenticated');
+  async updateStoreSettingsFull(
+    storeId: string,
+    storeData: {
+      name: string;
+      address?: string | null;
+      phone?: string | null;
+      logo_url?: string | null;
+      receipt_terms?: string | null;
+      owner_whatsapp?: string | null;
     }
+  ): Promise<void> {
+    const userId = await this.requireAuthenticatedUserId();
+
+    const { error } = await (supabase as any).rpc('update_store_settings_full', {
+      user_id: userId,
+      target_store_id: storeId,
+      store_name: storeData.name,
+      store_address: storeData.address ?? null,
+      store_phone: storeData.phone ?? null,
+      store_logo_url: storeData.logo_url ?? null,
+      store_receipt_terms: storeData.receipt_terms ?? null,
+      store_owner_whatsapp: storeData.owner_whatsapp ?? null,
+    });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  async setStoreOrderFormConfig(
+    storeId: string,
+    config: unknown,
+    applyAll = false
+  ): Promise<void> {
+    const userId = await this.requireAuthenticatedUserId();
+
+    const { error } = await (supabase as any).rpc('set_store_order_form_config', {
+      user_id: userId,
+      target_store_id: storeId,
+      p_config: config,
+      p_apply_all: applyAll,
+    });
+
+    if (error) {
+      throw new Error(error.message);
+    }
+  }
+
+  async manageEmployees<T = any>(payload: Record<string, unknown>): Promise<T> {
+    const { data, error } = await (supabase as any).functions.invoke('manage-employees', {
+      body: payload,
+    });
+
+    if (error) {
+      throw new Error(error.message || 'Gagal memproses data karyawan');
+    }
+    if (data?.error) {
+      throw new Error(data.error);
+    }
+    return data as T;
+  }
+
+  async setStoreWaSender(
+    storeId: string,
+    senderId: string | null
+  ): Promise<void> {
+    const userId = await this.requireAuthenticatedUserId();
 
     const { error } = await supabase.rpc('set_store_wa_sender', {
-      user_id: this.session!.user.id,
+      user_id: userId,
       target_store_id: storeId,
       p_wa_sender_id: senderId,
     });
@@ -363,13 +575,14 @@ class AuthService {
     }
   }
 
-  async setStoreWaUseStoreNumber(storeId: string, enabled: boolean): Promise<void> {
-    if (!this.isAuthenticated()) {
-      throw new Error('User not authenticated');
-    }
+  async setStoreWaUseStoreNumber(
+    storeId: string,
+    enabled: boolean
+  ): Promise<void> {
+    const userId = await this.requireAuthenticatedUserId();
 
     const { error } = await supabase.rpc('set_store_wa_use_store_number', {
-      user_id: this.session!.user.id,
+      user_id: userId,
       target_store_id: storeId,
       p_enabled: enabled,
     });
@@ -383,12 +596,10 @@ class AuthService {
     storeId: string,
     flags: { enableQr: boolean; enablePoints: boolean; enableOfflineMode: boolean }
   ): Promise<void> {
-    if (!this.isAuthenticated()) {
-      throw new Error('User not authenticated');
-    }
+    const userId = await this.requireAuthenticatedUserId();
 
     const { error } = await supabase.rpc('set_store_feature_flags', {
-      user_id: this.session!.user.id,
+      user_id: userId,
       target_store_id: storeId,
       p_enable_qr: flags.enableQr,
       p_enable_points: flags.enablePoints,
@@ -400,39 +611,34 @@ class AuthService {
     }
   }
 
-  async assignStaffToStore(staffUserId: string, storeId: string): Promise<boolean> {
-    if (!this.isAuthenticated()) {
-      throw new Error('User not authenticated');
+  async assignStaffToStore(
+    staffUserId: string,
+    storeId: string
+  ): Promise<boolean> {
+    const ownerUserId = await this.requireAuthenticatedUserId();
+
+    const { data: ownerData, error: ownerError } = await supabase
+      .from('users')
+      .select('id, role')
+      .eq('id', ownerUserId)
+      .single();
+
+    if (ownerError) {
+      console.error(
+        'assignStaffToStore: error fetching owner from users table',
+        ownerError
+      );
+      throw new Error(ownerError.message);
     }
 
-    // Always use the current session user ID (the owner)
-    const ownerUserId = this.session!.user.id;
-
-    // Verify the user in DB is actually a laundry_owner
-    try {
-      const { data: ownerData, error: ownerError } = await supabase
-        .from('users')
-        .select('id, role')
-        .eq('id', ownerUserId)
-        .single();
-
-      if (ownerError) {
-        console.error('assignStaffToStore: error fetching owner from users table', ownerError);
-        throw new Error(ownerError.message);
-      }
-
-      if (!ownerData || ownerData.role !== 'laundry_owner') {
-        throw new Error('Current user is not a laundry owner');
-      }
-    } catch (err) {
-      console.error('assignStaffToStore: owner verification failed', err);
-      throw err;
+    if (!ownerData || ownerData.role !== 'laundry_owner') {
+      throw new Error('Current user is not a laundry owner');
     }
 
     const { data, error } = await supabase.rpc('assign_staff_to_store', {
       user_id: ownerUserId,
       staff_user_id: staffUserId,
-      target_store_id: storeId
+      target_store_id: storeId,
     });
 
     if (error) {
@@ -443,12 +649,10 @@ class AuthService {
   }
 
   async getUserStores() {
-    if (!this.isAuthenticated()) {
-      throw new Error('User not authenticated');
-    }
+    const userId = await this.requireAuthenticatedUserId();
 
     const { data, error } = await supabase.rpc('get_user_stores_by_userid', {
-      user_id: this.session!.user.id
+      user_id: userId,
     });
 
     if (error) {
@@ -460,41 +664,48 @@ class AuthService {
   }
 
   isOwner(): boolean {
-    return this.session?.user.role === 'laundry_owner';
+    return this.currentUser?.role === 'laundry_owner';
   }
 
   isStaff(): boolean {
-    return this.session?.user.role === 'staff';
+    return this.currentUser?.role === 'staff';
   }
 
   hasStoreAccess(storeId: string): boolean {
-    if (!this.session) return false;
-    
-    const user = this.session.user;
-    if (user.role === 'laundry_owner') return true; // Owners can access all their stores
-    
-    return user.store_id === storeId; // Staff can only access their assigned store
+    if (!this.isAuthenticated() || !this.currentUser) return false;
+
+    if (this.currentUser.role === 'laundry_owner') return true;
+
+    return this.currentUser.store_id === storeId;
   }
 
-  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
-    if (!this.isAuthenticated()) {
+  async changePassword(
+    currentPassword: string,
+    newPassword: string
+  ): Promise<void> {
+    const session = await this.requireAuthenticatedSession();
+    const email = session.user.email || this.currentUser?.email;
+
+    if (!email) {
       throw new Error('Pengguna tidak terautentikasi');
     }
 
-    const userId = this.session!.user.id;
-
-    const { data, error } = await supabase.rpc('change_user_password', {
-      user_id: userId,
-      current_password: currentPassword,
-      new_password: newPassword
+    // Re-authenticate with current password before updating credentials.
+    const { error: verifyError } = await supabase.auth.signInWithPassword({
+      email,
+      password: currentPassword,
     });
 
-    if (error) {
-      throw new Error(error.message);
+    if (verifyError) {
+      throw new Error('Password saat ini tidak sesuai');
     }
 
-    if (!data) {
-      throw new Error('Gagal mengubah password');
+    const { error: updateError } = await supabase.auth.updateUser({
+      password: newPassword,
+    });
+
+    if (updateError) {
+      throw new Error(updateError.message);
     }
   }
 }

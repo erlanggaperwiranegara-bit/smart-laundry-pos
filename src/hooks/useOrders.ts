@@ -4,6 +4,7 @@ import { useStore } from '@/contexts/StoreContext';
 import { useToast } from '@/hooks/use-toast';
 
 interface OrderItem {
+  store_id?: string;
   service_name: string;
   service_price: number;
   quantity: number;
@@ -102,6 +103,7 @@ export const useOrders = () => {
       // Create order items
       const orderItems = orderData.items.map(item => ({
         order_id: order.id,
+        store_id: currentStore.store_id,
         service_name: item.service_name,
         service_price: item.service_price,
         quantity: Math.ceil(item.quantity),
@@ -168,6 +170,7 @@ export const useOrders = () => {
           )
         `, { count: 'exact' })
         .eq('store_id', currentStore.store_id)
+        .eq('order_items.store_id', currentStore.store_id)
         .order('created_at', { ascending: false })
         .order('id', { ascending: false })
         .range(from, to);
@@ -234,6 +237,7 @@ export const useOrders = () => {
         `)
         .eq('customer_phone', customerPhone)
         .eq('store_id', currentStore.store_id)
+        .eq('order_items.store_id', currentStore.store_id)
         .order('created_at', { ascending: false });
 
       if (error) throw error;
@@ -258,6 +262,15 @@ export const useOrders = () => {
     paymentAmount?: number,
     paymentNotes?: string
   ) => {
+    if (!currentStore?.store_id) {
+      toast({
+        title: "Error",
+        description: "No store selected",
+        variant: "destructive",
+      });
+      throw new Error('No store selected');
+    }
+
     setLoading(true);
     try {
       const { error } = await supabase
@@ -268,7 +281,8 @@ export const useOrders = () => {
           payment_amount: paymentAmount,
           payment_notes: paymentNotes,
         })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('store_id', currentStore.store_id);
 
       if (error) throw error;
 
@@ -297,6 +311,15 @@ export const useOrders = () => {
     executionStatus: string,
     executionNotes?: string
   ) => {
+    if (!currentStore?.store_id) {
+      toast({
+        title: "Error",
+        description: "No store selected",
+        variant: "destructive",
+      });
+      throw new Error('No store selected');
+    }
+
     setLoading(true);
     try {
       const { error } = await supabase
@@ -305,7 +328,8 @@ export const useOrders = () => {
           execution_status: executionStatus,
           execution_notes: executionNotes,
         })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('store_id', currentStore.store_id);
 
       if (error) throw error;
 

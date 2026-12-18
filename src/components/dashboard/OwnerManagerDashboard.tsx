@@ -1,0 +1,863 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Archive,
+  Banknote,
+  Building2,
+  ClipboardCheck,
+  Clock,
+  CreditCard,
+  FileWarning,
+  MapPin,
+  MessageCircle,
+  Plus,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  ThumbsDown,
+  ThumbsUp,
+  TrendingUp,
+  Unlock,
+} from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import { toast } from 'sonner';
+import { supabase } from '@/integrations/supabase/client';
+import { useStore } from '@/contexts/StoreContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { useDailyRevenueLedger } from '@/hooks/useDailyRevenueLedger';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import {
+  ManagerResolveMismatchModal,
+  ManagerReviewApprovalModal,
+  OrderAuditLogBadgeList,
+} from '@/components/orders/ManagerDirectActionModals';
+import {
+  buildOverdueRackReminderWAMessage,
+  buildWhatsAppUrl,
+  formatDateTimeID,
+  formatRp,
+  formatTimeID,
+  formatTodayDateID,
+  getBranchCodeByStore,
+  getBranchNameById,
+  getLast4Phone,
+  getOrderDisplayCode,
+  getRemainingBalance,
+  ROLE_LABELS,
+  type LaundryOrder88,
+  type ManagerAuditLogEntry,
+  type ProductionStatus,
+  type ShiftClosingReport88,
+} from '@/types/laundryPro88';
+
+const THREE_DAYS_MS = 3 * 24 * 3600 * 1000;
+const NEAR_DEADLINE_MS = 6 * 3600 * 1000;
+
+export const OwnerManagerDashboard: React.FC = () => {
+  const { userStores, switchStore } = useStore();
+  const { user, appRole } = useAuth();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('ALL');
+  const [resolveMismatchOrder, setResolveMismatchOrder] = useState<LaundryOrder88 | null>(null);
+  const [reviewApprovalTarget, setReviewApprovalTarget] = useState<{
+    order: LaundryOrder88;
+    decision: 'approve' | 'reject';
+  } | null>(null);
+
+  const targetStoreIds = useMemo(() => {
+    if (selectedBranchFilter === 'ALL') {
+      return userStores.map((s) => s.store_id);
+    }
+    return [selectedBranchFilter];
+  }, [selectedBranchFilter, userStores]);
+
+  // 1. Live cash-basis daily revenue ledger (Order Lunas + DP + Pelunasan hari ini)
+  const {
+    data: dailyRevenue = {
+      cash: 0,
+      edc: 0,
+      qris: 0,
+      transfer: 0,
+      total: 0,
+      paymentCount: 0,
+      todayOrderTurnover: 0,
+      todayOrderCount: 0,
+      previousOrdersSettledToday: 0,
+      unpaidReceivablesToday: 0,
+      unpaidCountToday: 0,
+      events: [],
+    },
+    isLoading: loadingRevenue,
+    invalidate: invalidateRevenue,
+  } = useDailyRevenueLedger(targetStoreIds);
+
+  // Orders across selected branch(es)
+  const {
+    data: orders = [],
+    refetch: refetchOrders,
+    isRefetching,
+  } = useQuery({
+    queryKey: ['orders', 'owner-dashboard', targetStoreIds],
+    enabled: targetStoreIds.length > 0,
+    queryFn: async (): Promise<LaundryOrder88[]> => {
+      const { data, error } = await supabase
+        .from('orders')
+        .select('*, order_items(*)')
+        .in('store_id', targetStoreIds)
+        .order('created_at', { ascending: false });
+
+      if (error) throw error;
+      return (data || []) as unknown as LaundryOrder88[];
+    },
+  });
+
+  // Shift Closing Reports submitted by Kasir
+  const { data: shiftClosings = [], refetch: refetchShifts } = useQuery({
+    queryKey: ['shift-closings', targetStoreIds],
+    enabled: targetStoreIds.length > 0,
+    queryFn: async (): Promise<ShiftClosingReport88[]> => {
+      try {
+        const { data, error } = await (supabase as any)
+          .from('shift_closings')
+          .select('*')
+          .in('store_id', targetStoreIds)
+          .order('closed_at', { ascending: false });
+        if (error) return [];
+        return (data || []) as ShiftClosingReport88[];
+      } catch {
+        return [];
+      }
+    },
+  });
+
+  const refreshAll = () => {
+    invalidateRevenue();
+    void refetchOrders();
+    void refetchShifts();
+  };
+
+  const nowMs = Date.now();
+
+  // 2. Order Mendekati Deadline / Overdue
+  const deadlineOrders = useMemo(() => {
+    return orders.filter((o) => {
+      if (['completed', 'cancelled', 'ready_for_pickup'].includes(o.execution_status)) return false;
+      if (!o.estimated_completion) return false;
+      const estMs = new Date(o.estimated_completion).getTime();
+      return estMs - nowMs <= NEAR_DEADLINE_MS;
+    });
+  }, [orders, nowMs]);
+
+  // 3. Order Tertahan (Selisih Potong / Komplain)
+  const heldMismatchOrders = useMemo(() => {
+    return orders.filter((o) => o.execution_status === 'held_mismatch');
+  }, [orders]);
+
+  // 4. Order Menunggu Persetujuan Batal/Revisi
+  const pendingApprovalOrders = useMemo(() => {
+    return orders.filter((o) => o.revision_request?.status === 'pending');
+  }, [orders]);
+
+  // 5. Paket Mengendap di Rak (> 3 Hari)
+  const staleRackOrders = useMemo(() => {
+    return orders
+      .filter((o) => {
+        if (o.execution_status !== 'ready_for_pickup') return false;
+        const storedAt = o.rack_stored_at || o.updated_at || o.created_at;
+        return nowMs - new Date(storedAt).getTime() >= THREE_DAYS_MS;
+      })
+      .map((o) => {
+        const storedAt = o.rack_stored_at || o.updated_at || o.created_at;
+        const days = Math.floor((nowMs - new Date(storedAt).getTime()) / (24 * 3600 * 1000));
+        return { order: o, days };
+      });
+  }, [orders, nowMs]);
+
+  const openOrderBranch = (storeId: string, statusTab?: string) => {
+    switchStore(storeId);
+    navigate(statusTab ? `/order-history?status=${statusTab}` : '/order-history');
+  };
+
+  const buildAuditEntry = (
+    action: ManagerAuditLogEntry['action'],
+    actionLabel: string,
+    reason: string,
+    detail?: string
+  ): ManagerAuditLogEntry => ({
+    id:
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `audit-${Date.now()}`,
+    actor_name: user?.full_name || user?.email || ROLE_LABELS[appRole],
+    actor_role: ROLE_LABELS[appRole],
+    action,
+    action_label: actionLabel,
+    reason,
+    detail,
+    created_at: new Date().toISOString(),
+  });
+
+  const handleDirectResolveMismatch = async (
+    order: LaundryOrder88,
+    payload: {
+      adjustedPcs: number;
+      nextStatus: ProductionStatus;
+      rackLocation?: string;
+      reason: string;
+    }
+  ) => {
+    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
+    const auditEntry = buildAuditEntry(
+      'adjust_mismatch',
+      'Adjust Selisih & Buka Kunci',
+      payload.reason,
+      `Jumlah potong disesuaikan ke ${payload.adjustedPcs} pcs → status ${payload.nextStatus}${
+        payload.rackLocation ? ` (${payload.rackLocation})` : ''
+      }`
+    );
+
+    const patch: Record<string, unknown> = {
+      execution_status: payload.nextStatus,
+      washer_pcs: order.washer_pcs ?? payload.adjustedPcs,
+      dryer_pcs: payload.adjustedPcs,
+      ironing_pcs: payload.nextStatus === 'ready_for_pickup' ? payload.adjustedPcs : order.ironing_pcs,
+      mismatch_stage: null,
+      mismatch_note: null,
+      manager_audit_logs: [auditEntry, ...existingLogs],
+    };
+    if (payload.nextStatus === 'ready_for_pickup' && payload.rackLocation) {
+      patch.rack_location = payload.rackLocation;
+      patch.rack_stored_at = new Date().toISOString();
+    }
+
+    const { error } = await supabase
+      .from('orders')
+      .update(patch)
+      .eq('id', order.id)
+      .eq('store_id', order.store_id);
+
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    queryClient.invalidateQueries({ queryKey: ['orders'] });
+    refreshAll();
+    toast.success(
+      `${getOrderDisplayCode(order)} berhasil di-adjust (${payload.adjustedPcs} pcs), dibuka kuncinya & dicatat di Jejak Audit.`
+    );
+  };
+
+  const handleReviewRevisionWithReason = async (
+    order: LaundryOrder88,
+    approve: boolean,
+    reason: string
+  ) => {
+    if (!order.revision_request) return;
+    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
+    const isCancel = order.revision_request.type === 'cancel';
+    const auditEntry = buildAuditEntry(
+      approve ? 'approve_revision' : 'reject_revision',
+      approve
+        ? isCancel
+          ? 'Setujui Pembatalan Order'
+          : 'Setujui Revisi Berat/Harga'
+        : isCancel
+          ? 'Tolak Pembatalan Order'
+          : 'Tolak Revisi Berat/Harga',
+      reason,
+      order.revision_request.proposed_total
+        ? `Total diusulkan: ${formatRp(order.revision_request.proposed_total)}`
+        : undefined
+    );
+
+    const updatedReq = {
+      ...order.revision_request,
+      status: approve ? 'approved' : 'rejected',
+      reviewed_by: user?.full_name || ROLE_LABELS[appRole],
+      reviewed_at: new Date().toISOString(),
+      review_note: reason,
+    };
+    const patch: Record<string, unknown> = {
+      revision_request: updatedReq,
+      manager_audit_logs: [auditEntry, ...existingLogs],
+    };
+    if (approve && isCancel) {
+      patch.execution_status = 'cancelled';
+    } else if (
+      approve &&
+      order.revision_request.type === 'weight_revision' &&
+      order.revision_request.proposed_total
+    ) {
+      patch.total_amount = order.revision_request.proposed_total;
+      patch.subtotal = order.revision_request.proposed_total;
+    }
+
+    const { error } = await supabase
+      .from('orders')
+      .update(patch)
+      .eq('id', order.id)
+      .eq('store_id', order.store_id);
+
+    if (error) {
+      toast.error(error.message);
+      return;
+    }
+    queryClient.invalidateQueries({ queryKey: ['orders'] });
+    refreshAll();
+    toast.success(
+      approve
+        ? `Pengajuan ${getOrderDisplayCode(order)} DISETUJUI & tercatat di Jejak Audit.`
+        : `Pengajuan ${getOrderDisplayCode(order)} DITOLAK & tercatat di Jejak Audit.`
+    );
+  };
+
+  const recentAuditOrders = useMemo(() => {
+    return orders.filter((o) => Array.isArray(o.manager_audit_logs) && o.manager_audit_logs.length > 0);
+  }, [orders]);
+
+  const handleSendStaleReminder = (order: LaundryOrder88, days: number) => {
+    const storeName = getBranchNameById(order.store_id);
+    const msg = buildOverdueRackReminderWAMessage(order, storeName, days);
+    window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
+    toast.success(`Membuka WA pengingat untuk ${order.customer_name} (${getOrderDisplayCode(order)})`);
+  };
+
+  return (
+    <div className="space-y-5 pb-6">
+      {/* Header + Quick Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900">
+            Dashboard {ROLE_LABELS[appRole]} — Laundry Pro 88
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 font-medium">
+            {formatTodayDateID()} • Pantau pendapatan nyata, deadline, selisih potong, approval & rekap tutup shift
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={refreshAll}
+            disabled={isRefetching}
+            className="h-12 px-4 font-bold rounded-xl"
+          >
+            <RefreshCw className={`h-4 w-4 mr-1.5 ${isRefetching ? 'animate-spin' : ''}`} />
+            Segarkan
+          </Button>
+          <Button
+            onClick={() => navigate('/pos')}
+            className="h-12 px-4 font-bold bg-blue-600 hover:bg-blue-700 rounded-xl"
+          >
+            <Plus className="h-4 w-4 mr-1.5" />
+            Input Order
+          </Button>
+        </div>
+      </div>
+
+      {/* Filter Per Cabang atau Gabungan 4 Cabang (Owner multi-cabang vs Kepala Cabang 1 cabang) */}
+      {userStores.length > 1 ? (
+        <div className="rounded-2xl border bg-white p-3.5 flex flex-wrap items-center gap-2 shadow-sm">
+          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500 flex items-center gap-1.5 mr-1">
+            <Building2 className="h-4 w-4 text-blue-600" />
+            Filter Cabang:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedBranchFilter('ALL')}
+            className={`min-h-[44px] rounded-xl px-4 py-2 text-sm font-extrabold border-2 transition-all ${
+              selectedBranchFilter === 'ALL'
+                ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Semua {userStores.length} Cabang
+          </button>
+          {userStores.map((store) => {
+            const code = getBranchCodeByStore(store.store_id, store.store_name);
+            const active = selectedBranchFilter === store.store_id;
+            return (
+              <button
+                key={store.store_id}
+                type="button"
+                onClick={() => setSelectedBranchFilter(store.store_id)}
+                className={`min-h-[44px] rounded-xl px-3.5 py-2 text-sm font-bold border-2 transition-all ${
+                  active
+                    ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {store.store_name.replace('Laundry Pro 88 - ', '')} ({code})
+              </button>
+            );
+          })}
+        </div>
+      ) : userStores[0] ? (
+        <div className="rounded-2xl border border-blue-200 bg-blue-50/60 px-4 py-3 flex items-center gap-2 text-sm font-bold text-blue-950">
+          <Building2 className="h-4 w-4 text-blue-600" />
+          <span>Cabang Penempatan: {userStores[0].store_name}</span>
+          <Badge className="bg-blue-600 text-white font-mono">
+            {getBranchCodeByStore(userStores[0].store_id, userStores[0].store_name)}
+          </Badge>
+        </div>
+      ) : null}
+
+      {/* 1. Pendapatan Masuk Hari Ini + 4 Metode Bayar */}
+      <Card className="border-emerald-200 shadow-md rounded-2xl bg-white">
+        <CardContent className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold uppercase tracking-wide text-slate-800 flex items-center gap-2">
+                <TrendingUp className="h-5 w-5 text-emerald-600" />
+                1. Pendapatan Masuk Hari Ini (Cash, EDC, QRIS, Transfer)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Uang benar-benar diterima hari ini (Lunas + DP + Pelunasan order kemarin). Belum Bayar dihitung terpisah sebagai Piutang.
+              </p>
+            </div>
+            <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold">
+              {dailyRevenue.paymentCount} pembayaran masuk
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {[
+              { label: 'CASH', value: dailyRevenue.cash, icon: Banknote, cls: 'border-emerald-200 bg-emerald-50/70 text-emerald-800' },
+              { label: 'EDC', value: dailyRevenue.edc, icon: CreditCard, cls: 'border-indigo-200 bg-indigo-50/70 text-indigo-800' },
+              { label: 'QRIS', value: dailyRevenue.qris, icon: QrCode, cls: 'border-blue-200 bg-blue-50/70 text-blue-800' },
+              { label: 'TRANSFER', value: dailyRevenue.transfer, icon: Building2, cls: 'border-cyan-200 bg-cyan-50/70 text-cyan-800' },
+            ].map(({ label, value, icon: Icon, cls }) => (
+              <div key={label} className={`rounded-xl border-2 p-3.5 ${cls}`}>
+                <div className="flex items-center justify-between text-xs font-bold mb-1">
+                  <span>{label}</span>
+                  <Icon className="h-4 w-4" />
+                </div>
+                <p className="text-xl font-black text-slate-900">
+                  {loadingRevenue ? '...' : formatRp(value)}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-2xl bg-slate-900 text-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                TOTAL PENDAPATAN HARI INI
+              </p>
+              <p className="text-xs text-slate-400">
+                Piutang / Belum Lunas Hari Ini:{' '}
+                <span className="font-bold text-amber-300">
+                  {formatRp(dailyRevenue.unpaidReceivablesToday)} ({dailyRevenue.unpaidCountToday} order)
+                </span>
+              </p>
+            </div>
+            <p className="text-3xl font-black text-emerald-400">
+              {loadingRevenue ? '...' : formatRp(dailyRevenue.total)}
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* KPI Counter Strip (KPI 2..5) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Card className="border-orange-200 bg-orange-50/50 rounded-2xl">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between text-orange-800 text-xs font-bold">
+              <span>2. Deadline / Overdue</span>
+              <Clock className="h-4 w-4" />
+            </div>
+            <p className="text-3xl font-black text-orange-700 mt-1">{deadlineOrders.length}</p>
+            <p className="text-xs text-slate-600">Lewat / &le; 6 jam lagi</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-red-300 bg-red-50/50 rounded-2xl">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between text-red-800 text-xs font-bold">
+              <span>3. Tertahan (Selisih)</span>
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+            <p className="text-3xl font-black text-red-700 mt-1">{heldMismatchOrders.length}</p>
+            <p className="text-xs text-slate-600">Selisih potong / komplain</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-amber-300 bg-amber-50/50 rounded-2xl">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between text-amber-900 text-xs font-bold">
+              <span>4. Approval Batal/Revisi</span>
+              <FileWarning className="h-4 w-4" />
+            </div>
+            <p className="text-3xl font-black text-amber-800 mt-1">{pendingApprovalOrders.length}</p>
+            <p className="text-xs text-slate-600">Pengajuan dari Kasir</p>
+          </CardContent>
+        </Card>
+
+        <Card className="border-purple-200 bg-purple-50/50 rounded-2xl">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between text-purple-800 text-xs font-bold">
+              <span>5. Mengendap &gt; 3 Hari</span>
+              <Archive className="h-4 w-4" />
+            </div>
+            <p className="text-3xl font-black text-purple-700 mt-1">{staleRackOrders.length}</p>
+            <p className="text-xs text-slate-600">Paket di Rak Bawah</p>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 4 Actionable Panels */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Antrean Persetujuan Batal/Revisi */}
+        <Card className="border-amber-200 rounded-2xl">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base font-extrabold text-amber-900 flex items-center gap-2">
+              <FileWarning className="h-5 w-5" />
+              Antrean Persetujuan Batal / Revisi ({pendingApprovalOrders.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {pendingApprovalOrders.length === 0 ? (
+              <p className="text-sm text-slate-500 py-5 text-center">
+                Tidak ada pengajuan batal/revisi yang menunggu.
+              </p>
+            ) : (
+              pendingApprovalOrders.map((order) => (
+                <div
+                  key={order.id}
+                  className="rounded-xl border-2 border-amber-200 bg-amber-50/50 p-3.5 space-y-2.5 text-sm"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-slate-900">
+                      <span className="font-mono text-blue-700 mr-2">
+                        {getOrderDisplayCode(order)}
+                      </span>
+                      {order.customer_name} • {getLast4Phone(order.customer_phone)}
+                    </span>
+                    <Badge variant="outline" className="font-bold">
+                      {order.revision_request?.type === 'cancel' ? 'Pembatalan' : 'Revisi Berat'}
+                    </Badge>
+                  </div>
+                  <p className="text-xs sm:text-sm text-slate-700">
+                    <b>Alasan:</b> {order.revision_request?.reason}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-xs text-slate-500">
+                      Oleh: {order.revision_request?.requested_by}
+                    </span>
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        className="h-11 px-4 text-sm font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
+                        onClick={() => setReviewApprovalTarget({ order, decision: 'approve' })}
+                      >
+                        <ThumbsUp className="h-4 w-4 mr-1.5" />
+                        Setujui
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="h-11 px-4 text-sm font-bold border-rose-300 text-rose-700 rounded-xl"
+                        onClick={() => setReviewApprovalTarget({ order, decision: 'reject' })}
+                      >
+                        <ThumbsDown className="h-4 w-4 mr-1.5" />
+                        Tolak
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Order Tertahan (Selisih Potong) */}
+        <Card className="border-red-200 rounded-2xl">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base font-extrabold text-red-900 flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5" />
+              Order Tertahan — Selisih Potong ({heldMismatchOrders.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {heldMismatchOrders.length === 0 ? (
+              <p className="text-sm text-slate-500 py-5 text-center">
+                Semua hitungan potong cocok. Tidak ada order tertahan.
+              </p>
+            ) : (
+              heldMismatchOrders.map((order) => (
+                <div
+                  key={order.id}
+                  className="rounded-xl border-2 border-red-200 bg-red-50/60 p-3.5 space-y-2 text-sm"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-slate-900">
+                      <span className="font-mono text-red-700 mr-2">
+                        {getOrderDisplayCode(order)}
+                      </span>
+                      {order.customer_name} • {getLast4Phone(order.customer_phone)}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        type="button"
+                        className="h-11 px-3.5 text-xs font-extrabold bg-blue-600 hover:bg-blue-700 text-white rounded-xl"
+                        onClick={() => setResolveMismatchOrder(order)}
+                      >
+                        <Unlock className="h-4 w-4 mr-1.5" />
+                        Adjust & Buka Kunci
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="h-11 px-3 text-xs font-bold border-red-300 text-red-800 rounded-xl"
+                        onClick={() => openOrderBranch(order.store_id, 'held_mismatch')}
+                      >
+                        Detail
+                      </Button>
+                    </div>
+                  </div>
+                  <p className="text-xs sm:text-sm text-red-900 font-medium">{order.mismatch_note}</p>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Order Mendekati Deadline / Overdue */}
+        <Card className="border-orange-200 rounded-2xl">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base font-extrabold text-orange-900 flex items-center gap-2">
+              <Clock className="h-5 w-5" />
+              Order Mendekati Deadline / Overdue ({deadlineOrders.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {deadlineOrders.length === 0 ? (
+              <p className="text-sm text-slate-500 py-5 text-center">
+                Tidak ada order overdue atau mendekati deadline.
+              </p>
+            ) : (
+              deadlineOrders.map((order) => {
+                const isOverdue =
+                  order.estimated_completion &&
+                  new Date(order.estimated_completion).getTime() < nowMs;
+                return (
+                  <div
+                    key={order.id}
+                    className="rounded-xl border border-orange-200 bg-orange-50/50 p-3.5 flex items-center justify-between gap-2 text-sm"
+                  >
+                    <div>
+                      <p className="font-extrabold text-slate-900">
+                        <span className="font-mono text-blue-700 mr-2">
+                          {getOrderDisplayCode(order)}
+                        </span>
+                        {order.customer_name} • {getLast4Phone(order.customer_phone)}
+                      </p>
+                      <p className={`text-xs ${isOverdue ? 'text-red-700 font-bold' : 'text-orange-800 font-semibold'}`}>
+                        {isOverdue ? 'OVERDUE • ' : 'Segera Deadline • '}
+                        Est: {formatDateTimeID(order.estimated_completion)}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-11 px-4 text-xs font-bold rounded-xl"
+                      onClick={() => openOrderBranch(order.store_id)}
+                    >
+                      Lihat Order
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+
+        {/* Paket Mengendap di Rak > 3 Hari */}
+        <Card className="border-purple-200 rounded-2xl">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base font-extrabold text-purple-900 flex items-center gap-2">
+              <Archive className="h-5 w-5" />
+              Paket Mengendap di Rak &gt; 3 Hari ({staleRackOrders.length})
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {staleRackOrders.length === 0 ? (
+              <p className="text-sm text-slate-500 py-5 text-center">
+                Tidak ada paket mengendap lebih dari 3 hari.
+              </p>
+            ) : (
+              staleRackOrders.map(({ order, days }) => {
+                const remaining = getRemainingBalance(order);
+                return (
+                  <div
+                    key={order.id}
+                    className="rounded-xl border border-purple-200 bg-purple-50/50 p-3.5 flex flex-wrap items-center justify-between gap-2 text-sm"
+                  >
+                    <div className="space-y-1">
+                      <p className="font-extrabold text-slate-900">
+                        <span className="font-mono text-purple-800 mr-2">
+                          {getOrderDisplayCode(order)}
+                        </span>
+                        {order.customer_name} • {getLast4Phone(order.customer_phone)}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <Badge variant="secondary" className="gap-1 font-bold">
+                          <MapPin className="h-3 w-3" />
+                          {order.rack_location || 'Rak Bawah'}
+                        </Badge>
+                        <Badge variant="destructive" className="font-bold">
+                          {days} hari di rak
+                        </Badge>
+                        {remaining > 0 && (
+                          <span className="font-bold text-rose-700">
+                            Sisa: {formatRp(remaining)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      className="h-11 px-4 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
+                      onClick={() => handleSendStaleReminder(order, days)}
+                    >
+                      <MessageCircle className="h-4 w-4 mr-1.5" />
+                      WA Pengingat
+                    </Button>
+                  </div>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Rekap Tutup Shift Kasir */}
+      <Card className="border-slate-200 rounded-2xl bg-white">
+        <CardHeader className="pb-2">
+          <CardTitle className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+            <ClipboardCheck className="h-5 w-5 text-blue-600" />
+            Hasil Rekap Tutup Shift Kasir ({shiftClosings.length})
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {shiftClosings.length === 0 ? (
+            <p className="text-sm text-slate-500 py-5 text-center">
+              Belum ada rekap Tutup Shift dari kasir. Kasir dapat mengirimnya lewat tombol "Tutup Shift / Cek Laci".
+            </p>
+          ) : (
+            shiftClosings.map((sc) => (
+              <div
+                key={sc.id}
+                className="rounded-xl border-2 border-slate-200 bg-slate-50/70 p-4 space-y-2.5 text-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge className="bg-blue-600 text-white font-mono font-bold">
+                      {sc.branch_code}
+                    </Badge>
+                    <span className="font-extrabold text-slate-900">{sc.branch_name}</span>
+                    <span className="text-xs text-slate-600">
+                      • Kasir: <b>{sc.cashier_name}</b> ({formatTimeID(sc.clock_in_at)} –{' '}
+                      {formatTimeID(sc.closed_at)})
+                    </span>
+                  </div>
+                  <Badge
+                    className={
+                      sc.cash_diff === 0
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold'
+                        : 'bg-red-100 text-red-800 border border-red-300 font-bold'
+                    }
+                  >
+                    {sc.cash_diff === 0
+                      ? 'Laci Cocok (Selisih Rp 0)'
+                      : `Selisih Laci: ${sc.cash_diff > 0 ? '+' : '-'}${formatRp(Math.abs(sc.cash_diff))}`}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
+                  <div className="rounded-lg bg-white border p-2">
+                    <span className="text-slate-500 block">Modal + Cash - Laci</span>
+                    <b>
+                      {formatRp(sc.opening_cash || 0)} + {formatRp(sc.cash_sales ?? sc.cash_expected)} -{' '}
+                      <span className="text-rose-700">{formatRp(sc.cash_drawer_expenses || 0)}</span>
+                    </b>
+                  </div>
+                  <div className="rounded-lg bg-white border p-2">
+                    <span className="text-slate-500 block">Cash (Fisik / Target)</span>
+                    <b>
+                      {formatRp(sc.cash_counted)} / {formatRp(sc.cash_expected)}
+                    </b>
+                  </div>
+                  <div className="rounded-lg bg-white border p-2">
+                    <span className="text-slate-500 block">EDC</span>
+                    <b>{formatRp(sc.edc_total)}</b>
+                  </div>
+                  <div className="rounded-lg bg-white border p-2">
+                    <span className="text-slate-500 block">QRIS</span>
+                    <b>{formatRp(sc.qris_total)}</b>
+                  </div>
+                  <div className="rounded-lg bg-white border p-2">
+                    <span className="text-slate-500 block">Transfer</span>
+                    <b>{formatRp(sc.transfer_total)}</b>
+                  </div>
+                  <div className="rounded-lg bg-slate-900 text-white p-2">
+                    <span className="text-slate-300 block">Total Omzet Shift</span>
+                    <b className="text-emerald-400">{formatRp(sc.grand_total)}</b>
+                  </div>
+                </div>
+
+                {sc.notes && (
+                  <p className="text-xs text-slate-600">
+                    <b>Catatan:</b> {sc.notes}
+                  </p>
+                )}
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+      {/* Jejak Audit Aksi Manager (Dipantau Owner) */}
+      {recentAuditOrders.length > 0 && (
+        <Card className="border-blue-200 rounded-2xl bg-white">
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-blue-600" />
+              Jejak Audit Aksi Manager / Owner ({recentAuditOrders.length} order)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {recentAuditOrders.slice(0, 6).map((order) => (
+              <div key={order.id} className="space-y-1.5">
+                <p className="text-xs font-extrabold text-slate-800">
+                  <span className="font-mono text-blue-700 mr-1.5">{getOrderDisplayCode(order)}</span>
+                  {order.customer_name} • {getLast4Phone(order.customer_phone)}
+                </p>
+                <OrderAuditLogBadgeList logs={order.manager_audit_logs} />
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Manager Direct Action Modals */}
+      <ManagerResolveMismatchModal
+        open={!!resolveMismatchOrder}
+        onOpenChange={(v) => !v && setResolveMismatchOrder(null)}
+        order={resolveMismatchOrder}
+        onConfirm={handleDirectResolveMismatch}
+      />
+
+      <ManagerReviewApprovalModal
+        open={!!reviewApprovalTarget}
+        onOpenChange={(v) => !v && setReviewApprovalTarget(null)}
+        order={reviewApprovalTarget?.order || null}
+        decision={reviewApprovalTarget?.decision || 'approve'}
+        onConfirm={handleReviewRevisionWithReason}
+      />
+    </div>
+  );
+};

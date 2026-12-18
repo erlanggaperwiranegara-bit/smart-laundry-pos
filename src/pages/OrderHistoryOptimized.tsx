@@ -1,927 +1,1111 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
-import { Clock, Search, Eye, Filter, Calendar, AlertTriangle, Edit, X, ChevronDown, ArrowLeft, Home, RefreshCw, Printer, Download, Receipt } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Clock,
+  FileWarning,
+  MapPin,
+  MessageCircle,
+  PackageCheck,
+  Plus,
+  Printer,
+  RefreshCw,
+  Search,
+  Sparkles,
+  ThumbsDown,
+  ThumbsUp,
+  Unlock,
+  UserCheck,
+  Waves,
+} from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { toast } from 'sonner';
+import { supabase } from '@/integrations/supabase/client';
+import { useStore } from '@/contexts/StoreContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { usePageTitle } from '@/hooks/usePageTitle';
+import { recordPaymentEvent } from '@/hooks/useDailyRevenueLedger';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { DateRangePicker } from '@/components/ui/date-range-picker';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useOrders, OrderFilters, Order } from '@/hooks/useOrdersOptimized';
-import { useUpdateOrderStatusWithNotifications } from '@/hooks/useOrdersWithNotifications';
-import { useResendOrderNotification } from '@/hooks/useResendOrderNotification';
-import { OrderDetailsDialog } from '@/components/pos/OrderDetailsDialog';
-import { CashPaymentDialog } from '@/components/pos/CashPaymentDialog';
-import { ThermalPrintDialog } from '@/components/thermal/ThermalPrintDialog';
-import { VirtualizedOrderList } from '@/components/orders/VirtualizedOrderList';
-import { PaymentSummaryCards } from '@/components/orders/PaymentSummaryCards';
-import { PayLaterPaymentDialog } from '@/components/orders/PayLaterPaymentDialog';
-import { formatDate, isDateOverdue } from '@/lib/utils';
-import { openReceiptForView, openReceiptForPrint, generateReceiptPDFFromUrl, sanitizeFilename } from '@/lib/printUtils';
-import { usePageTitle, updatePageTitleWithCount } from '@/hooks/usePageTitle';
-import { useStore } from '@/contexts/StoreContext';
-import { usePendingOrders } from '@/hooks/useOfflineOrderQueue';
-import { retryOfflineOrderNow } from '@/hooks/useOfflineOrderSync';
-import { useWhatsApp } from '@/hooks/useWhatsApp';
-import { toast } from 'sonner';
-import { DateRange } from 'react-day-picker';
-import { startOfDay, endOfDay, subDays, subMonths } from 'date-fns';
-import { SectionLoading, InlineLoading } from '@/components/ui/loading-spinner';
+import {
+  FinishDryerModal,
+  FinishIroningModal,
+  HandoverVerificationModal,
+  RevisionRequestModal,
+  StartWasherModal,
+} from '@/components/orders/ProductionActionModals';
+import { OrderOutputActionsDialog } from '@/components/pos/OrderOutputActionsDialog';
+import {
+  ManagerDirectCancelModal,
+  ManagerReassignIroningModal,
+  ManagerResolveMismatchModal,
+  ManagerReviewApprovalModal,
+  OrderAuditLogBadgeList,
+} from '@/components/orders/ManagerDirectActionModals';
+import { extractOrderIroningVolume } from '@/utils/ironingProductivity';
+import {
+  STATUS_META,
+  buildIroningWAMessage,
+  buildReadyPickupWAMessage,
+  buildWashingWAMessage,
+  buildWhatsAppUrl,
+  formatDateTimeID,
+  formatPaymentMethodLabel,
+  formatPaymentStatusLabel,
+  formatRp,
+  getLast4Phone,
+  getOrderDisplayCode,
+  getRemainingBalance,
+  isAdminOrManagerRole,
+  ROLE_LABELS,
+  type LaundryOrder88,
+  type ManagerAuditLogEntry,
+  type PaymentMethod88,
+  type ProductionStatus,
+} from '@/types/laundryPro88';
 
-interface FilterState {
-  executionStatus: string;
-  paymentStatus: string;
-  paymentMethod: string;
-  dateRange: string;
-  isOverdue: boolean;
-}
-
-interface SortState {
-  field: string;
-  direction: 'asc' | 'desc';
-}
+const STATUS_TABS = [
+  { id: 'all', label: 'Semua' },
+  { id: 'in_queue', label: '1. Antrean' },
+  { id: 'washer', label: '2. Washer' },
+  { id: 'dryer_done', label: '3. Keranjang Bersih' },
+  { id: 'ironing', label: '4. Setrika' },
+  { id: 'ready_for_pickup', label: '5. Selesai (Di Rak)' },
+  { id: 'held_mismatch', label: 'Tertahan (Selisih)' },
+  { id: 'pending_revision', label: 'Menunggu Approval' },
+  { id: 'completed', label: 'Diambil / Lunas' },
+  { id: 'cancelled', label: 'Dibatalkan' },
+];
 
 export const OrderHistory = () => {
+  usePageTitle('Produksi & Daftar Order - Laundry Pro 88');
   const navigate = useNavigate();
-  usePageTitle('Riwayat Pesanan');
-  const { isOwner, currentStore } = useStore();
-  const pendingOfflineOrders = usePendingOrders(currentStore?.store_id);
-  const { notifyOrderCreated } = useWhatsApp();
-  const [retryingOrderId, setRetryingOrderId] = useState<string | null>(null);
   const [searchParams] = useSearchParams();
-  // Deep-link support (e.g. Home page's "Pesanan Batal" tile): ?status=cancelled
-  // preselects the execution-status filter and widens the date range so
-  // matching orders aren't hidden behind the default "today" window.
-  const initialExecutionStatus = searchParams.get('status') || 'all';
+  const { currentStore } = useStore();
+  const { user, appRole } = useAuth();
+  const queryClient = useQueryClient();
 
+  const initialTab = searchParams.get('status') || 'all';
+  const [statusFilter, setStatusFilter] = useState<string>(initialTab);
   const [searchTerm, setSearchTerm] = useState('');
-  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
-  const [showOrderDetails, setShowOrderDetails] = useState(false);
-  const [showCashPaymentDialog, setShowCashPaymentDialog] = useState(false);
-  const [showThermalPrintDialog, setShowThermalPrintDialog] = useState(false);
-  const [showPayLaterPaymentDialog, setShowPayLaterPaymentDialog] = useState(false);
-  const [cashPaymentOrder, setCashPaymentOrder] = useState<Order | null>(null);
-  const [thermalPrintOrder, setThermalPrintOrder] = useState<Order | null>(null);
-  const [payLaterPaymentOrder, setPayLaterPaymentOrder] = useState<Order | null>(null);
-  const [showFilters, setShowFilters] = useState(false);
-  const [filters, setFilters] = useState<FilterState>({
-    executionStatus: initialExecutionStatus,
-    paymentStatus: 'all',
-    paymentMethod: 'all',
-    // Default to today for better performance on initial load, unless a
-    // status was deep-linked in, in which case show all matching orders.
-    dateRange: initialExecutionStatus !== 'all' ? 'all' : 'today',
-    isOverdue: false,
+
+  // Modal targets
+  const [washerOrder, setWasherOrder] = useState<LaundryOrder88 | null>(null);
+  const [dryerOrder, setDryerOrder] = useState<LaundryOrder88 | null>(null);
+  const [ironingOrder, setIroningOrder] = useState<LaundryOrder88 | null>(null);
+  const [handoverOrder, setHandoverOrder] = useState<LaundryOrder88 | null>(null);
+  const [revisionOrder, setRevisionOrder] = useState<LaundryOrder88 | null>(null);
+  const [outputOrder, setOutputOrder] = useState<LaundryOrder88 | null>(null);
+  const [resolveMismatchOrder, setResolveMismatchOrder] = useState<LaundryOrder88 | null>(null);
+  const [directCancelOrder, setDirectCancelOrder] = useState<LaundryOrder88 | null>(null);
+  const [reassignIroningOrder, setReassignIroningOrder] = useState<LaundryOrder88 | null>(null);
+  const [reviewApprovalTarget, setReviewApprovalTarget] = useState<{
+    order: LaundryOrder88;
+    decision: 'approve' | 'reject';
+  } | null>(null);
+
+  const isApprover = isAdminOrManagerRole(appRole);
+  const canDoWasherDryer = appRole === 'kasir' || isApprover;
+  const canDoIroning = appRole === 'operator' || appRole === 'setrika' || isApprover;
+  const canDoHandover = appRole === 'kasir' || appRole === 'delivery' || isApprover;
+
+  const {
+    data: orders = [],
+    isLoading,
+    refetch,
+    isRefetching,
+  } = useQuery({
+    queryKey: ['orders', 'pro88-board', currentStore?.store_id],
+    enabled: !!currentStore?.store_id,
+    queryFn: async (): Promise<LaundryOrder88[]> => {
+      if (!currentStore?.store_id) return [];
+      const { data, error } = await supabase
+        .from('orders')
+        .select('*, order_items(*)')
+        .eq('store_id', currentStore.store_id)
+        .eq('order_items.store_id', currentStore.store_id)
+        .order('created_at', { ascending: false });
+
+      if (error) throw error;
+      return (data || []) as unknown as LaundryOrder88[];
+    },
   });
-  const [customDateRange, setCustomDateRange] = useState<DateRange | undefined>();
 
-  // Pending filters (before Apply button is clicked)
-  const [pendingFilters, setPendingFilters] = useState<FilterState>({
-    executionStatus: initialExecutionStatus,
-    paymentStatus: 'all',
-    paymentMethod: 'all',
-    dateRange: initialExecutionStatus !== 'all' ? 'all' : 'today',
-    isOverdue: false,
-  });
-  const [pendingCustomDateRange, setPendingCustomDateRange] = useState<DateRange | undefined>();
-  const [sortBy, setSortBy] = useState<SortState>({
-    field: 'created_at',
-    direction: 'desc',
-  });
-
-  // Debounce search term
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      // Only search if there are at least 2 characters or search is empty
-      if (searchTerm.length === 0 || searchTerm.length >= 2) {
-        setDebouncedSearchTerm(searchTerm);
-      }
-    }, 300);
-
-    return () => clearTimeout(timer);
-  }, [searchTerm]);
-
-  // Helper function to calculate date range for server-side filtering
-  const getDateRangeForFilter = useCallback((dateRangeType: string, customRange?: DateRange): { from?: string; to?: string } => {
-    const now = new Date();
-    
-    switch (dateRangeType) {
-      case 'today': {
-        const from = startOfDay(now);
-        const to = endOfDay(now);
-        return { from: from.toISOString(), to: to.toISOString() };
-      }
-      case 'yesterday': {
-        const yesterday = subDays(now, 1);
-        const from = startOfDay(yesterday);
-        const to = endOfDay(yesterday);
-        return { from: from.toISOString(), to: to.toISOString() };
-      }
-      case 'week': {
-        const weekAgo = subDays(now, 7);
-        const from = startOfDay(weekAgo);
-        const to = endOfDay(now);
-        return { from: from.toISOString(), to: to.toISOString() };
-      }
-      case 'month': {
-        const monthAgo = subMonths(now, 1);
-        const from = startOfDay(monthAgo);
-        const to = endOfDay(now);
-        return { from: from.toISOString(), to: to.toISOString() };
-      }
-      case 'custom': {
-        if (customRange?.from) {
-          const from = startOfDay(customRange.from);
-          const to = customRange.to ? endOfDay(customRange.to) : endOfDay(customRange.from);
-          return { from: from.toISOString(), to: to.toISOString() };
-        }
-        return {};
-      }
-      case 'all':
-      default:
-        // No date filtering - return empty object to fetch all orders
-        return {};
-    }
-  }, []);
-
-  // Memoize query filters to prevent unnecessary re-renders
-  const queryFilters = useMemo<OrderFilters>(() => {
-    const dateRange = getDateRangeForFilter(filters.dateRange, customDateRange);
-    return {
-      executionStatus: filters.executionStatus !== 'all' ? filters.executionStatus : undefined,
-      paymentStatus: filters.paymentStatus !== 'all' ? filters.paymentStatus : undefined,
-      paymentMethod: filters.paymentMethod !== 'all' ? filters.paymentMethod : undefined,
-      searchTerm: debouncedSearchTerm.trim() || undefined,
-      dateRangeFrom: dateRange.from,
-      dateRangeTo: dateRange.to,
-    };
-  }, [filters.executionStatus, filters.paymentStatus, filters.paymentMethod, filters.dateRange, customDateRange, debouncedSearchTerm, getDateRangeForFilter]);
-
-  // Use optimized hooks
-  const { 
-    orders, 
-    loading, 
-    hasMore, 
-    totalCount,
-    loadMore,
-    refresh,
-    isRefreshing
-  } = useOrders(queryFilters);
-
-  const updateOrderMutation = useUpdateOrderStatusWithNotifications();
-  const { resendNotification, isResending } = useResendOrderNotification();
-  
-  // Track which order is currently being processed
-  const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
-  const [processingAction, setProcessingAction] = useState<string | null>(null);
-
-  // Enhanced filtering function with sorting (client-side for complex filters)
-  // Note: Date range filtering is now handled server-side for better performance
-  const filteredOrders = useMemo(() => {
-    return orders.filter(order => {
-      // Overdue filter (client-side only)
-      if (filters.isOverdue && !isOrderOverdue(order)) {
-        return false;
-      }
-
-      return true;
-    }).sort((a, b) => {
-      // Sorting logic
-      let aValue: any;
-      let bValue: any;
-
-      switch (sortBy.field) {
-        case 'created_at':
-          aValue = new Date(a.created_at);
-          bValue = new Date(b.created_at);
-          break;
-        case 'customer_name':
-          aValue = a.customer_name.toLowerCase();
-          bValue = b.customer_name.toLowerCase();
-          break;
-        case 'total_amount':
-          aValue = a.total_amount;
-          bValue = b.total_amount;
-          break;
-        case 'execution_status':
-          aValue = a.execution_status;
-          bValue = b.execution_status;
-          break;
-        case 'payment_status':
-          aValue = a.payment_status;
-          bValue = b.payment_status;
-          break;
-        case 'estimated_completion':
-          aValue = a.estimated_completion ? new Date(a.estimated_completion) : new Date(0);
-          bValue = b.estimated_completion ? new Date(b.estimated_completion) : new Date(0);
-          break;
-        default:
-          return 0;
-      }
-
-      if (aValue < bValue) return sortBy.direction === 'asc' ? -1 : 1;
-      if (aValue > bValue) return sortBy.direction === 'asc' ? 1 : -1;
-      return 0;
-    });
-  }, [orders, filters, sortBy]);
-
-  // Apply pending filters
-  const applyFilters = useCallback(() => {
-    setFilters(pendingFilters);
-    setCustomDateRange(pendingCustomDateRange);
-    setShowFilters(false);
-  }, [pendingFilters, pendingCustomDateRange]);
-
-  // Clear all filters
-  const clearFilters = useCallback(() => {
-    const clearedFilters = {
-      executionStatus: 'all',
-      paymentStatus: 'all',
-      paymentMethod: 'all',
-      dateRange: 'all',
-      isOverdue: false,
-    };
-    setFilters(clearedFilters);
-    setPendingFilters(clearedFilters);
-    setCustomDateRange(undefined);
-    setPendingCustomDateRange(undefined);
-    setSearchTerm('');
-    setDebouncedSearchTerm('');
-    setSortBy({
-      field: 'created_at',
-      direction: 'desc',
-    });
-    // Refresh orders when clearing filters
-    refresh();
-  }, [refresh]);
-
-  // Sync pending filters when filter panel opens
-  useEffect(() => {
-    if (showFilters) {
-      setPendingFilters(filters);
-      setPendingCustomDateRange(customDateRange);
-    }
-  }, [showFilters, filters, customDateRange]);
-
-  // Check if any filters are active
-  const hasActiveFilters = 
-    (filters.executionStatus && filters.executionStatus !== 'all') ||
-    (filters.paymentStatus && filters.paymentStatus !== 'all') ||
-    (filters.paymentMethod && filters.paymentMethod !== 'all') ||
-    (filters.dateRange && filters.dateRange !== 'all') ||
-    filters.isOverdue ||
-    debouncedSearchTerm.trim().length > 0 ||
-    (customDateRange?.from !== undefined);
-
-  // Update page title with order count
-  useEffect(() => {
-    if (debouncedSearchTerm) {
-      updatePageTitleWithCount(`Search: "${debouncedSearchTerm}"`, filteredOrders.length);
-    } else if (hasActiveFilters) {
-      updatePageTitleWithCount('Filtered Orders', filteredOrders.length);
-    } else {
-      updatePageTitleWithCount('Order History', totalCount);
-    }
-  }, [debouncedSearchTerm, filteredOrders.length, totalCount, hasActiveFilters]);
-
-  const getExecutionStatusColor = (status: string) => {
-    switch (status) {
-      case 'completed': return 'bg-pos-success/10 text-pos-success border border-pos-success/30';
-      case 'ready_for_pickup': return 'bg-pos-warning/10 text-pos-warning border border-pos-warning/30';
-      case 'in_progress': return 'bg-pos-highlight/30 text-primary border border-primary/20';
-      case 'in_queue': return 'bg-pos-highlight/20 text-primary border border-pos-highlight/40';
-      case 'cancelled': return 'bg-destructive/10 text-destructive border border-destructive/30';
-      default: return 'bg-muted text-muted-foreground border border-border';
-    }
+  const refreshAll = () => {
+    queryClient.invalidateQueries({ queryKey: ['orders'] });
+    queryClient.invalidateQueries({ queryKey: ['revenue-summary'] });
+    void refetch();
   };
 
-  const getPaymentStatusColor = (status: string) => {
-    switch (status) {
-      case 'completed': return 'bg-pos-success/10 text-pos-success border border-pos-success/30';
-      case 'down_payment': return 'bg-pos-highlight/30 text-primary border border-primary/20';
-      case 'pending': return 'bg-pos-warning/10 text-pos-warning border border-pos-warning/30';
-      case 'refunded': return 'bg-destructive/10 text-destructive border border-destructive/30';
-      default: return 'bg-muted text-muted-foreground border border-border';
-    }
+  const updateOrderFields = async (order: LaundryOrder88, patch: Record<string, unknown>) => {
+    if (!currentStore?.store_id) return;
+    const { error } = await supabase
+      .from('orders')
+      .update(patch)
+      .eq('id', order.id)
+      .eq('store_id', currentStore.store_id);
+    if (error) throw error;
+    refreshAll();
   };
 
-  const getPaymentMethodDisplay = (method: string | null) => {
-    if (!method) return '-';
-    switch (method) {
-      case 'cash': return 'Cash';
-      case 'qris': return 'QRIS';
-      case 'transfer': return 'Transfer';
-      default: return method;
-    }
+  // Stage 1: Antrean -> Washer
+  const handleStartWasher = async (order: LaundryOrder88, washerPcs: number) => {
+    await updateOrderFields(order, {
+      execution_status: 'washer',
+      washer_pcs: washerPcs,
+      mismatch_stage: null,
+      mismatch_note: null,
+    });
+    toast.success(
+      `Order ${getOrderDisplayCode(order)} masuk Proses Washer (${washerPcs} pcs). Klik "Kirim WA: Sedang Dicuci" untuk kabari pelanggan.`
+    );
   };
 
-  const isOrderOverdue = (order: Order) => {
-    return order.estimated_completion && 
-           order.execution_status !== 'completed' && 
-           order.execution_status !== 'ready_for_pickup' && 
-           isDateOverdue(order.estimated_completion);
+  // Stage 1 WA: Sedang Dicuci
+  const handleSendWashingWA = async (order: LaundryOrder88) => {
+    const msg = buildWashingWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
+    await updateOrderFields(order, { wa_washed_sent: true });
+    toast.success(`WA "Sedang Dicuci" dibuka untuk ${order.customer_name}`);
   };
 
-  const handleUpdateExecutionStatus = useCallback(async (orderId: string, status: string) => {
-    setProcessingOrderId(orderId);
-    setProcessingAction(`execution_${status}`);
-    updateOrderMutation.mutate({
-      orderId,
-      executionStatus: status,
-    }, {
-      onSettled: () => {
-        setProcessingOrderId(null);
-        setProcessingAction(null);
-      }
-    });
-  }, [updateOrderMutation]);
-
-  const handleUpdatePaymentStatus = useCallback(async (orderId: string, status: string, method?: string) => {
-    const order = orders.find(o => o.id === orderId);
-    
-    // If payment method is cash and status is completed, show cash payment dialog
-    if (method === 'cash' && status === 'completed') {
-      setCashPaymentOrder(order || null);
-      setShowCashPaymentDialog(true);
-      return;
-    }
-    
-    // For other payment methods, process directly with points and notifications
-    setProcessingOrderId(orderId);
-    setProcessingAction(`payment_${status}_${method || 'default'}`);
-    updateOrderMutation.mutate({
-      orderId,
-      paymentStatus: status,
-      paymentMethod: method,
-      paymentAmount: order?.total_amount,
-    }, {
-      onSettled: () => {
-        setProcessingOrderId(null);
-        setProcessingAction(null);
-      }
-    });
-  }, [updateOrderMutation, orders]);
-
-  const handleCashPaymentSubmit = useCallback(async (cashReceived: number) => {
-    if (!cashPaymentOrder) return;
-    
-    setProcessingOrderId(cashPaymentOrder.id);
-    setProcessingAction('payment_completed_cash');
-    updateOrderMutation.mutate({
-      orderId: cashPaymentOrder.id,
-      paymentStatus: 'completed',
-      paymentMethod: 'cash',
-      paymentAmount: cashPaymentOrder.total_amount,
-      cashReceived: cashReceived,
-    }, {
-      onSettled: () => {
-        setProcessingOrderId(null);
-        setProcessingAction(null);
-      }
-    });
-    
-    // Close the dialog and clear state
-    setShowCashPaymentDialog(false);
-    setCashPaymentOrder(null);
-  }, [updateOrderMutation, cashPaymentOrder]);
-
-  // Handler to show the PayLaterPaymentDialog
-  const handleShowPaymentDialog = useCallback((order: Order) => {
-    setPayLaterPaymentOrder(order);
-    setShowPayLaterPaymentDialog(true);
-  }, []);
-
-  // Handler for PayLaterPaymentDialog submission
-  const handlePayLaterPaymentSubmit = useCallback(async (data: {
-    paymentMethod: string;
-    cashReceived?: number;
-    pointsRedeemed?: number;
-    discountAmount?: number;
-  }) => {
-    if (!payLaterPaymentOrder) return;
-    
-    // Calculate the full amount after discount
-    const totalAmount = payLaterPaymentOrder.total_amount - (data.discountAmount || 0);
-    
-    setProcessingOrderId(payLaterPaymentOrder.id);
-    setProcessingAction('payment_completed_paylater');
-    updateOrderMutation.mutate({
-      orderId: payLaterPaymentOrder.id,
-      paymentStatus: 'completed',
-      paymentMethod: data.paymentMethod,
-      paymentAmount: totalAmount, // Full amount after discount
-      cashReceived: data.cashReceived,
-      pointsRedeemed: data.pointsRedeemed,
-      discountAmount: data.discountAmount,
-    }, {
-      onSettled: () => {
-        setProcessingOrderId(null);
-        setProcessingAction(null);
-      }
-    });
-    
-    // Close the dialog and clear state
-    setShowPayLaterPaymentDialog(false);
-    setPayLaterPaymentOrder(null);
-  }, [updateOrderMutation, payLaterPaymentOrder]);
-
-  const handleViewOrder = useCallback((order: Order) => {
-    setSelectedOrder(order);
-    setShowOrderDetails(true);
-  }, []);
-
-  const handleViewReceipt = useCallback((orderId: string) => {
-    openReceiptForView(orderId);
-  }, []);
-
-  const handlePrintReceipt = useCallback((orderId: string) => {
-    openReceiptForPrint(orderId);
-  }, []);
-
-  const handleThermalPrint = useCallback((orderId: string) => {
-    const order = filteredOrders.find(o => o.id === orderId);
-    setThermalPrintOrder(order || null);
-    setShowThermalPrintDialog(true);
-  }, [filteredOrders]);
-
-  const handleExportReceiptPDF = useCallback(async (orderId: string, customerName: string) => {
-    try {
-      toast.loading('Generating PDF...', { id: `pdf-${orderId}` });
-      await generateReceiptPDFFromUrl(orderId, {
-        filename: `receipt-${sanitizeFilename(customerName)}-${orderId.slice(-6)}.pdf`
+  // Stage 2: Washer -> Dryer -> Keranjang Bersih (with automatic mismatch lock!)
+  const handleFinishDryer = async (order: LaundryOrder88, dryerPcs: number) => {
+    const washerPcs = Number(order.washer_pcs || 0);
+    if (dryerPcs !== washerPcs) {
+      const diff = Math.abs(washerPcs - dryerPcs);
+      await updateOrderFields(order, {
+        execution_status: 'held_mismatch',
+        dryer_pcs: dryerPcs,
+        mismatch_stage: 'dryer',
+        mismatch_note: `Selisih ${diff} pcs saat keluar Dryer (Washer: ${washerPcs} pcs vs Dryer: ${dryerPcs} pcs). Cek ulang di mesin sebelum lanjut ke Setrika!`,
       });
-      toast.success('PDF exported successfully!', { id: `pdf-${orderId}` });
-    } catch (error) {
-      console.error('Error exporting PDF:', error);
-      toast.error('Failed to export PDF. Please try again.', { id: `pdf-${orderId}` });
-    }
-  }, []);
-
-  const handleLoadMore = useCallback(() => {
-    if (hasMore && !loading) {
-      loadMore();
-    }
-  }, [hasMore, loading, loadMore]);
-
-  const handleResendNotification = useCallback(async (orderId: string) => {
-    setProcessingOrderId(orderId);
-    setProcessingAction('resend_notification');
-    try {
-      await resendNotification(orderId);
-    } finally {
-      setProcessingOrderId(null);
-      setProcessingAction(null);
-    }
-  }, [resendNotification]);
-
-  const handleRetryOfflineOrder = useCallback(async (id: string) => {
-    if (!navigator.onLine) {
-      toast.error('Tidak ada koneksi internet. Sinkronisasi akan berjalan otomatis saat koneksi kembali.');
+      toast.error(
+        `TERTAHAN (SELISIH POTONG): ${getOrderDisplayCode(order)} — Washer ${washerPcs} pcs vs Dryer ${dryerPcs} pcs!`
+      );
       return;
     }
-    setRetryingOrderId(id);
-    try {
-      await retryOfflineOrderNow(id, notifyOrderCreated);
-    } catch (error) {
-      console.error('Error retrying offline order:', id, error);
-      toast.error('Gagal menyinkronkan pesanan. Silakan coba lagi.');
-    } finally {
-      setRetryingOrderId(null);
+
+    await updateOrderFields(order, {
+      execution_status: 'dryer_done',
+      dryer_pcs: dryerPcs,
+      mismatch_stage: null,
+      mismatch_note: null,
+    });
+    toast.success(
+      `${getOrderDisplayCode(order)} cocok (${dryerPcs} pcs) → Keranjang Bersih (Siap Setrika)`
+    );
+  };
+
+  // Stage 3a: Keranjang Bersih -> Proses Setrika
+  const handleStartIroning = async (order: LaundryOrder88) => {
+    await updateOrderFields(order, {
+      execution_status: 'ironing',
+      mismatch_stage: null,
+      mismatch_note: null,
+    });
+    toast.success(
+      `${getOrderDisplayCode(order)} masuk Proses Setrika. Wajib klik "Kirim WA: Sedang Disetrika"!`
+    );
+  };
+
+  // Stage 3 WA: Sedang Disetrika
+  const handleSendIroningWA = async (order: LaundryOrder88) => {
+    const msg = buildIroningWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
+    await updateOrderFields(order, { wa_ironing_sent: true });
+    toast.success(`WA "Sedang Disetrika" dibuka untuk ${order.customer_name}`);
+  };
+
+  // Stage 3b: Selesai Setrika & Packing -> Rak Bawah
+  const handleConfirmIroningMatch = async (
+    order: LaundryOrder88,
+    ironingPcs: number,
+    rackLocation: string
+  ) => {
+    const completedAt = new Date().toISOString();
+    const volume = extractOrderIroningVolume(order.order_items);
+    const staffId = order.ironing_staff_id || user?.id || null;
+    const staffName = order.ironing_staff_name || user?.full_name || ROLE_LABELS[appRole];
+    const startedAt = order.ironing_started_at || completedAt;
+    const durationMinutes = Math.max(
+      1,
+      Math.round((new Date(completedAt).getTime() - new Date(startedAt).getTime()) / 60000)
+    );
+
+    await updateOrderFields(order, {
+      execution_status: 'ready_for_pickup',
+      ironing_pcs: ironingPcs,
+      ironing_completed_at: completedAt,
+      ironing_snapshot_paket_4kg: volume.paket4KgCount,
+      ironing_snapshot_paket_7kg: volume.paket7KgCount,
+      ironing_snapshot_kiloan_lain_kg: volume.kiloanLainKg,
+      ironing_snapshot_kg: volume.estimatedTotalKg,
+      ironing_snapshot_pcs: volume.satuanPcsCount,
+      rack_location: rackLocation,
+      rack_stored_at: completedAt,
+      mismatch_stage: null,
+      mismatch_note: null,
+    });
+
+    if (staffId) {
+      try {
+        await (supabase as any).from('ironing_productivity_logs').insert({
+          order_id: order.id,
+          order_code: getOrderDisplayCode(order),
+          store_id: order.store_id,
+          customer_name: order.customer_name,
+          staff_id: staffId,
+          staff_name: staffName,
+          started_at: startedAt,
+          completed_at: completedAt,
+          duration_minutes: durationMinutes,
+          paket_4kg_count: volume.paket4KgCount,
+          paket_7kg_count: volume.paket7KgCount,
+          satuan_pcs_count: volume.satuanPcsCount,
+          kiloan_lain_kg: volume.kiloanLainKg,
+          total_kg: volume.estimatedTotalKg,
+          total_pcs: volume.satuanPcsCount,
+          items_summary: volume.itemsSummaryText,
+        });
+        queryClient.invalidateQueries({ queryKey: ['ironing-logs'] });
+      } catch {
+        // Non-fatal
+      }
     }
-  }, [notifyOrderCreated]);
+
+    toast.success(
+      `${getOrderDisplayCode(order)} selesai (${ironingPcs} pcs) & disimpan di ${rackLocation}!`
+    );
+  };
+
+  const handleFlagIroningMismatch = async (order: LaundryOrder88, ironingPcs: number) => {
+    const dryerPcs = Number(order.dryer_pcs ?? order.washer_pcs ?? 0);
+    const diff = Math.abs(dryerPcs - ironingPcs);
+    await updateOrderFields(order, {
+      execution_status: 'held_mismatch',
+      ironing_pcs: ironingPcs,
+      mismatch_stage: 'ironing',
+      mismatch_note: `Selisih ${diff} pcs saat selesai Setrika (Dryer: ${dryerPcs} pcs vs Setrika: ${ironingPcs} pcs).`,
+    });
+    toast.error(
+      `TERTAHAN (SELISIH POTONG): ${getOrderDisplayCode(order)} — Dryer ${dryerPcs} pcs vs Setrika ${ironingPcs} pcs!`
+    );
+  };
+
+  // Stage 4 WA: Siap Diambil
+  const handleSendReadyWA = async (order: LaundryOrder88) => {
+    const msg = buildReadyPickupWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
+    await updateOrderFields(order, { wa_ready_sent: true });
+    toast.success(`WA "Siap Diambil" dibuka untuk ${order.customer_name}`);
+  };
+
+  // Stage 5: Handover Verification + Mandatory Settlement
+  const handleConfirmHandover = async (
+    order: LaundryOrder88,
+    settlement?: { paymentMethod: PaymentMethod88; cashReceived?: number }
+  ) => {
+    const remainingBefore = getRemainingBalance(order);
+    const patch: Record<string, unknown> = {
+      execution_status: 'completed',
+    };
+    if (settlement && remainingBefore > 0) {
+      patch.payment_status = 'completed';
+      patch.payment_method = settlement.paymentMethod;
+      patch.payment_amount = order.total_amount;
+      if (settlement.cashReceived !== undefined) {
+        patch.cash_received = settlement.cashReceived;
+      }
+      await recordPaymentEvent({
+        order,
+        amount: remainingBefore,
+        method: settlement.paymentMethod,
+        kind: 'settlement',
+        cashierName: user?.full_name || user?.email || 'Petugas',
+      });
+      queryClient.invalidateQueries({ queryKey: ['payment-events'] });
+    }
+    await updateOrderFields(order, patch);
+    toast.success(`${getOrderDisplayCode(order)} telah diserahkan — Diambil / Selesai Penuh!`);
+  };
+
+  // Revision / Cancel Request (No DELETE for Kasir!)
+  const handleSubmitRevision = async (
+    order: LaundryOrder88,
+    payload: {
+      type: 'cancel' | 'weight_revision';
+      reason: string;
+      proposedWeightKg?: number;
+      proposedTotal?: number;
+    }
+  ) => {
+    await updateOrderFields(order, {
+      revision_request: {
+        type: payload.type,
+        reason: payload.reason,
+        proposed_weight_kg: payload.proposedWeightKg,
+        proposed_total: payload.proposedTotal,
+        requested_by: user?.full_name || user?.email || 'Kasir',
+        requested_at: new Date().toISOString(),
+        status: 'pending',
+      },
+    });
+    toast.success(
+      `Pengajuan ${payload.type === 'cancel' ? 'Pembatalan' : 'Revisi Berat'} untuk ${getOrderDisplayCode(order)} dikirim ke Manager/Owner.`
+    );
+  };
+
+  const createAuditEntry = (
+    action: ManagerAuditLogEntry['action'],
+    actionLabel: string,
+    reason: string,
+    detail?: string
+  ): ManagerAuditLogEntry => ({
+    id:
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `audit-${Date.now()}`,
+    actor_name: user?.full_name || user?.email || ROLE_LABELS[appRole],
+    actor_role: ROLE_LABELS[appRole],
+    action,
+    action_label: actionLabel,
+    reason,
+    detail,
+    created_at: new Date().toISOString(),
+  });
+
+  const handleDirectResolveMismatch = async (
+    order: LaundryOrder88,
+    payload: {
+      adjustedPcs: number;
+      nextStatus: ProductionStatus;
+      rackLocation?: string;
+      reason: string;
+    }
+  ) => {
+    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
+    const auditEntry = createAuditEntry(
+      'adjust_mismatch',
+      'Adjust Selisih & Buka Kunci',
+      payload.reason,
+      `Jumlah potong disesuaikan ke ${payload.adjustedPcs} pcs → status ${payload.nextStatus}${
+        payload.rackLocation ? ` (${payload.rackLocation})` : ''
+      }`
+    );
+
+    const patch: Record<string, unknown> = {
+      execution_status: payload.nextStatus,
+      washer_pcs: order.washer_pcs ?? payload.adjustedPcs,
+      dryer_pcs: payload.adjustedPcs,
+      ironing_pcs: payload.nextStatus === 'ready_for_pickup' ? payload.adjustedPcs : order.ironing_pcs,
+      mismatch_stage: null,
+      mismatch_note: null,
+      manager_audit_logs: [auditEntry, ...existingLogs],
+    };
+    if (payload.nextStatus === 'ready_for_pickup' && payload.rackLocation) {
+      patch.rack_location = payload.rackLocation;
+      patch.rack_stored_at = new Date().toISOString();
+    }
+
+    await updateOrderFields(order, patch);
+    toast.success(
+      `${getOrderDisplayCode(order)} berhasil di-adjust (${payload.adjustedPcs} pcs) & dibuka kuncinya!`
+    );
+  };
+
+  const handleDirectCancelOrder = async (order: LaundryOrder88, reason: string) => {
+    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
+    const auditEntry = createAuditEntry(
+      'cancel_order',
+      'Batalkan Order Langsung',
+      reason,
+      `Status diubah ke Dibatalkan (${formatRp(order.total_amount)})`
+    );
+
+    await updateOrderFields(order, {
+      execution_status: 'cancelled',
+      manager_audit_logs: [auditEntry, ...existingLogs],
+    });
+    toast.success(`${getOrderDisplayCode(order)} dibatalkan langsung & tercatat di Jejak Audit.`);
+  };
+
+  const handleReassignIroning = async (
+    order: LaundryOrder88,
+    payload: { staffId: string; staffName: string; reason: string }
+  ) => {
+    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
+    const prevName = order.ironing_staff_name || 'Belum diklaim';
+    const auditEntry = createAuditEntry(
+      'reassign_ironing',
+      'Ganti Penyetrika',
+      payload.reason,
+      `Penyetrika dialihkan dari "${prevName}" ke "${payload.staffName}"`
+    );
+
+    await updateOrderFields(order, {
+      execution_status: 'ironing',
+      ironing_staff_id: payload.staffId,
+      ironing_staff_name: payload.staffName,
+      ironing_started_at: order.ironing_started_at || new Date().toISOString(),
+      manager_audit_logs: [auditEntry, ...existingLogs],
+    });
+    toast.success(
+      `Penyetrika ${getOrderDisplayCode(order)} dialihkan ke ${payload.staffName} & tercatat di Jejak Audit.`
+    );
+  };
+
+  const handleReviewRevisionWithReason = async (
+    order: LaundryOrder88,
+    approve: boolean,
+    reason: string
+  ) => {
+    if (!order.revision_request) return;
+    const existingLogs = Array.isArray(order.manager_audit_logs) ? order.manager_audit_logs : [];
+    const isCancel = order.revision_request.type === 'cancel';
+    const auditEntry = createAuditEntry(
+      approve ? 'approve_revision' : 'reject_revision',
+      approve
+        ? isCancel
+          ? 'Setujui Pembatalan Order'
+          : 'Setujui Revisi Berat/Harga'
+        : isCancel
+          ? 'Tolak Pembatalan Order'
+          : 'Tolak Revisi Berat/Harga',
+      reason,
+      order.revision_request.proposed_total
+        ? `Usulan total: ${formatRp(order.revision_request.proposed_total)}`
+        : undefined
+    );
+
+    const updatedReq = {
+      ...order.revision_request,
+      status: approve ? 'approved' : 'rejected',
+      reviewed_by: user?.full_name || ROLE_LABELS[appRole],
+      reviewed_at: new Date().toISOString(),
+      review_note: reason,
+    };
+    const patch: Record<string, unknown> = {
+      revision_request: updatedReq,
+      manager_audit_logs: [auditEntry, ...existingLogs],
+    };
+    if (approve && isCancel) {
+      patch.execution_status = 'cancelled';
+    } else if (
+      approve &&
+      order.revision_request.type === 'weight_revision' &&
+      order.revision_request.proposed_total
+    ) {
+      patch.total_amount = order.revision_request.proposed_total;
+      patch.subtotal = order.revision_request.proposed_total;
+    }
+    await updateOrderFields(order, patch);
+    toast.success(
+      approve
+        ? `Pengajuan ${getOrderDisplayCode(order)} DISETUJUI & tercatat di Jejak Audit.`
+        : `Pengajuan ${getOrderDisplayCode(order)} DITOLAK & tercatat di Jejak Audit.`
+    );
+  };
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter((order) => {
+      if (statusFilter === 'pending_revision') {
+        if (order.revision_request?.status !== 'pending') return false;
+      } else if (statusFilter !== 'all') {
+        if (order.execution_status !== statusFilter) return false;
+      }
+
+      if (searchTerm.trim()) {
+        const q = searchTerm.trim().toLowerCase();
+        const code = getOrderDisplayCode(order).toLowerCase();
+        const name = (order.customer_name || '').toLowerCase();
+        const phone = (order.customer_phone || '').toLowerCase();
+        const rack = (order.rack_location || '').toLowerCase();
+        return code.includes(q) || name.includes(q) || phone.includes(q) || rack.includes(q);
+      }
+      return true;
+    });
+  }, [orders, statusFilter, searchTerm]);
+
+  const countByTab = useMemo(() => {
+    const counts: Record<string, number> = { all: orders.length, pending_revision: 0 };
+    for (const o of orders) {
+      counts[o.execution_status] = (counts[o.execution_status] || 0) + 1;
+      if (o.revision_request?.status === 'pending') counts.pending_revision += 1;
+    }
+    return counts;
+  }, [orders]);
 
   return (
-    <div className="min-h-screen bg-gray-50 -mx-4 sm:-mx-6 lg:-mx-8 -my-8">
-      <div className="space-y-2 sm:space-y-6 lg:space-y-8">
-        {/* Mobile-First Page Header */}
-        <div className="bg-white border-b px-2 py-2 sm:px-6 sm:py-3 lg:px-8 sm:bg-transparent sm:border-0">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-2 sm:space-x-4">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => navigate('/')}
-                className="p-2"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </Button>
-              <div>
-                <h1 className="text-xl sm:text-2xl lg:text-3xl font-bold">Riwayat Pesanan</h1>
-                <p className="text-sm text-muted-foreground hidden sm:block">
-                  Kelola dan lacak semua pesanan pelanggan
-                </p>
-              </div>
-            </div>
-            
-            {/* Mobile Actions */}
-            <div className="flex items-center space-x-2 sm:hidden">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => refresh()}
-                disabled={loading || isRefreshing}
-                className="p-2"
-              >
-                <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              </Button>
-            </div>
-            
-            {/* Desktop Actions */}
-            <div className="hidden sm:flex items-center space-x-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => refresh()}
-                disabled={loading || isRefreshing}
-                className="flex items-center space-x-2"
-              >
-                <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-                <span>Muat Ulang</span>
-              </Button>
-              <Button
-                variant="default"
-                onClick={() => navigate('/')}
-                className="flex items-center space-x-2"
-              >
-                <Home className="h-4 w-4" />
-                <span>Pesanan Baru</span>
-              </Button>
-            </div>
-          </div>
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+            Produksi & Pelacakan Order — {currentStore?.store_name}
+          </h1>
+          <p className="text-xs sm:text-sm text-muted-foreground">
+            SOP Hitung Per-Pieces 3 Tahap (Washer → Dryer → Setrika) • Identitas Anti-Tertukar • Tanpa Hapus Transaksi
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => refreshAll()} disabled={isRefetching}>
+            <RefreshCw className={`h-4 w-4 mr-1.5 ${isRefetching ? 'animate-spin' : ''}`} />
+            Segarkan
+          </Button>
+          {(appRole === 'kasir' || isApprover) && (
+            <Button size="sm" className="bg-blue-600 hover:bg-blue-700" onClick={() => navigate('/pos')}>
+              <Plus className="h-4 w-4 mr-1.5" />
+              Order Baru
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {/* Search & Status Tabs */}
+      <div className="space-y-3">
+        <div className="relative">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+          <Input
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            placeholder="Cari Kode Order (PKY-042), Nama Pelanggan, 4 digit HP, atau Lokasi Rak..."
+            className="pl-9 bg-white"
+          />
         </div>
 
-        <div className="px-2 sm:px-6 lg:px-8">
-          <div className="max-w-7xl mx-auto">
-            {/* Mobile-Optimized Search and Filters */}
-            <div className="space-y-4 sm:space-y-0 sm:flex sm:items-center sm:justify-between mb-4 sm:mb-6">
-              {/* Search Bar - Full Width on Mobile */}
-              <div className="relative order-2 sm:order-1">
-                <Search className="h-4 w-4 absolute left-3 top-1/2 transform -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  placeholder="Cari berdasarkan nama pelanggan, telepon, atau ID pesanan (min 2 karakter)..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-10 w-full sm:w-80"
-                />
-                {searchTerm && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setSearchTerm('');
-                      setDebouncedSearchTerm('');
-                    }}
-                    className="absolute right-1 top-1/2 transform -translate-y-1/2 h-6 w-6 p-0"
-                  >
-                    <X className="h-3 w-3" />
-                  </Button>
-                )}
-                {searchTerm !== debouncedSearchTerm && (
-                  <div className="absolute -bottom-6 left-0 text-xs text-muted-foreground">
-                    Mencari...
-                  </div>
-                )}
-              </div>
+        <div className="flex flex-wrap gap-1.5">
+          {STATUS_TABS.map((tab) => {
+            const cnt = countByTab[tab.id] || 0;
+            const active = statusFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`rounded-full px-3 py-1.5 text-xs font-semibold border transition-all ${
+                  active
+                    ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
+                    : tab.id === 'held_mismatch' && cnt > 0
+                      ? 'bg-red-50 text-red-700 border-red-300 hover:bg-red-100'
+                      : tab.id === 'pending_revision' && cnt > 0
+                        ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {tab.label} ({cnt})
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-              {/* Filter Button */}
-              <div className="order-1 sm:order-2">
-                <Popover open={showFilters} onOpenChange={setShowFilters}>
-                  <PopoverTrigger asChild>
-                    <Button 
-                      variant="outline" 
-                      className={`w-full sm:w-auto ${hasActiveFilters ? 'bg-muted border-primary/30' : ''}`}
-                    >
-                      <Filter className="h-4 w-4 mr-2" />
-                      Filter
-                      {hasActiveFilters && (
-                        <Badge variant="secondary" className="ml-2 h-5 w-5 p-0 text-xs">
-                          {Object.values(filters).filter(Boolean).length + (debouncedSearchTerm ? 1 : 0)}
+      {/* Order Cards */}
+      {isLoading ? (
+        <Card>
+          <CardContent className="py-12 text-center text-muted-foreground">
+            Memuat daftar order cabang...
+          </CardContent>
+        </Card>
+      ) : filteredOrders.length === 0 ? (
+        <Card>
+          <CardContent className="py-12 text-center text-muted-foreground">
+            Tidak ada order yang cocok dengan filter ini.
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-3">
+          {filteredOrders.map((order) => {
+            const code = getOrderDisplayCode(order);
+            const last4 = getLast4Phone(order.customer_phone);
+            const remaining = getRemainingBalance(order);
+            const statusMeta = STATUS_META[order.execution_status] || {
+              label: order.execution_status,
+              colorClass: 'bg-slate-100 text-slate-700',
+            };
+            const isOverdue =
+              order.estimated_completion &&
+              !['completed', 'cancelled', 'ready_for_pickup'].includes(order.execution_status) &&
+              new Date(order.estimated_completion).getTime() < Date.now();
+            const hasPendingRevision = order.revision_request?.status === 'pending';
+
+            return (
+              <Card
+                key={order.id}
+                className={`overflow-hidden border-2 transition-all ${
+                  order.execution_status === 'held_mismatch'
+                    ? 'border-red-400 bg-red-50/30'
+                    : hasPendingRevision
+                      ? 'border-amber-400 bg-amber-50/20'
+                      : 'border-slate-200 bg-white'
+                }`}
+              >
+                <CardContent className="p-4 space-y-3">
+                  {/* Top Row: Anti-Mixup Identity + Status + Price */}
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-lg font-black tracking-wider text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-lg">
+                          {code}
+                        </span>
+                        <span className="text-base font-bold text-slate-900">
+                          {order.customer_name}
+                        </span>
+                        <span className="font-mono text-xs font-extrabold bg-slate-900 text-white px-2 py-0.5 rounded">
+                          ••{last4}
+                        </span>
+                        {order.rack_location && (
+                          <Badge className="bg-emerald-700 text-white gap-1">
+                            <MapPin className="h-3 w-3" />
+                            {order.rack_location}
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                        <Badge variant="outline" className={`font-bold ${statusMeta.colorClass}`}>
+                          {statusMeta.label}
                         </Badge>
-                      )}
-                      <ChevronDown className="h-4 w-4 ml-2" />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-screen max-w-sm sm:w-80" align="end" side="bottom">
-                    <div className="space-y-4">
-                      <div className="flex items-center justify-between">
-                        <h4 className="font-medium">Filter</h4>
-                        {hasActiveFilters && (
-                          <Button variant="ghost" size="sm" onClick={clearFilters}>
-                            Hapus Semua
+                        <Badge
+                          variant={remaining > 0 ? 'destructive' : 'secondary'}
+                          className="font-semibold"
+                        >
+                          {formatPaymentStatusLabel(order.payment_status)}
+                          {order.payment_method
+                            ? ` • ${formatPaymentMethodLabel(order.payment_method)}`
+                            : ''}
+                          {remaining > 0 ? ` (Sisa ${formatRp(remaining)})` : ''}
+                        </Badge>
+                        <span className={`inline-flex items-center gap-1 ${isOverdue ? 'text-red-600 font-bold' : ''}`}>
+                          <Clock className="h-3.5 w-3.5" />
+                          Est: {formatDateTimeID(order.estimated_completion)}
+                          {isOverdue && ' (OVERDUE!)'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-right">
+                      <p className="text-lg font-extrabold text-slate-900">
+                        {formatRp(order.total_amount)}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 text-xs text-blue-700 px-2"
+                        onClick={() => setOutputOrder(order)}
+                      >
+                        <Printer className="h-3.5 w-3.5 mr-1" />
+                        WA / Thermal / Stiker
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Services + Perfume + Condition Notes */}
+                  <div className="rounded-lg bg-slate-50 border px-3 py-2 text-xs text-slate-700 flex flex-wrap gap-x-4 gap-y-1">
+                    <span>
+                      <b>Layanan:</b>{' '}
+                      {(order.order_items || [])
+                        .map((i) =>
+                          i.service_type === 'kilo' && i.weight_kg
+                            ? `${i.service_name} (${i.weight_kg} kg)`
+                            : `${i.service_name} (${i.quantity}x)`
+                        )
+                        .join(', ')}
+                    </span>
+                    {order.perfume && (
+                      <span>
+                        <b>Parfum:</b> {order.perfume}
+                      </span>
+                    )}
+                    {order.initial_condition_notes && (
+                      <span className="text-amber-800">
+                        <b>Catatan Awal:</b> {order.initial_condition_notes}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* 3-Stage Piece-Count Tracker */}
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="rounded-lg border bg-white px-2.5 py-1.5 flex items-center justify-between">
+                      <span className="text-slate-500 font-medium">1. Washer</span>
+                      <span className="font-bold text-slate-900">
+                        {order.washer_pcs != null ? `${order.washer_pcs} pcs` : '-'}
+                      </span>
+                    </div>
+                    <div
+                      className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between ${
+                        order.mismatch_stage === 'dryer'
+                          ? 'bg-red-100 border-red-400 text-red-900'
+                          : 'bg-white'
+                      }`}
+                    >
+                      <span className="font-medium opacity-75">2. Dryer</span>
+                      <span className="font-bold">
+                        {order.dryer_pcs != null ? `${order.dryer_pcs} pcs` : '-'}
+                      </span>
+                    </div>
+                    <div
+                      className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between ${
+                        order.mismatch_stage === 'ironing'
+                          ? 'bg-red-100 border-red-400 text-red-900'
+                          : 'bg-white'
+                      }`}
+                    >
+                      <span className="font-medium opacity-75">3. Setrika</span>
+                      <span className="font-bold">
+                        {order.ironing_pcs != null ? `${order.ironing_pcs} pcs` : '-'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Mismatch Alert Banner */}
+                  {order.execution_status === 'held_mismatch' && (
+                    <div className="rounded-xl border-2 border-red-400 bg-red-100/80 p-3 text-xs text-red-900 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="h-4 w-4 text-red-700 mt-0.5 flex-shrink-0" />
+                        <div>
+                          <p className="font-bold">PROSES TERKUNCI — SELISIH POTONG</p>
+                          <p>{order.mismatch_note}</p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {isApprover && (
+                          <Button
+                            size="sm"
+                            className="bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                            onClick={() => setResolveMismatchOrder(order)}
+                          >
+                            <Unlock className="h-4 w-4 mr-1.5" />
+                            Adjust Pcs & Buka Kunci
+                          </Button>
+                        )}
+                        {order.mismatch_stage === 'dryer' && canDoWasherDryer && (
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => setDryerOrder(order)}
+                          >
+                            Cek Ulang & Input Dryer
+                          </Button>
+                        )}
+                        {order.mismatch_stage === 'ironing' && canDoIroning && (
+                          <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => setIroningOrder(order)}
+                          >
+                            Cek Ulang & Input Setrika
                           </Button>
                         )}
                       </div>
-
-                      <div className="space-y-3 max-h-96 overflow-y-auto">
-                    <div>
-                      <label className="text-sm font-medium mb-2 block">Status Eksekusi</label>
-                      <Select
-                        value={pendingFilters.executionStatus}
-                        onValueChange={(value) => setPendingFilters(prev => ({ ...prev, executionStatus: value }))}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">Semua Status</SelectItem>
-                          <SelectItem value="in_queue">Dalam Antrian</SelectItem>
-                          <SelectItem value="in_progress">Sedang Diproses</SelectItem>
-                          <SelectItem value="ready_for_pickup">Siap Diambil</SelectItem>
-                          <SelectItem value="completed">Selesai</SelectItem>
-                          <SelectItem value="cancelled">Dibatalkan</SelectItem>
-                        </SelectContent>
-                      </Select>
                     </div>
+                  )}
 
-                    <div>
-                      <label className="text-sm font-medium mb-2 block">Status Pembayaran</label>
-                      <Select
-                        value={pendingFilters.paymentStatus}
-                        onValueChange={(value) => setPendingFilters(prev => ({ ...prev, paymentStatus: value }))}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">Semua Status</SelectItem>
-                          <SelectItem value="pending">Menunggu</SelectItem>
-                          <SelectItem value="down_payment">DP</SelectItem>
-                          <SelectItem value="completed">Lunas</SelectItem>
-                          <SelectItem value="refunded">Dikembalikan</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div>
-                      <label className="text-sm font-medium mb-2 block">Metode Pembayaran</label>
-                      <Select
-                        value={pendingFilters.paymentMethod}
-                        onValueChange={(value) => setPendingFilters(prev => ({ ...prev, paymentMethod: value }))}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">Semua Metode</SelectItem>
-                          <SelectItem value="cash">Tunai</SelectItem>
-                          <SelectItem value="qris">QRIS</SelectItem>
-                          <SelectItem value="transfer">Transfer</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div>
-                      <label className="text-sm font-medium mb-2 block">Rentang Tanggal</label>
-                      <Select
-                        value={pendingFilters.dateRange}
-                        onValueChange={(value) => {
-                          setPendingFilters(prev => ({ ...prev, dateRange: value }));
-                          // Clear custom date range when switching to predefined option
-                          if (value !== 'custom') {
-                            setPendingCustomDateRange(undefined);
-                          }
-                        }}
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">Semua Waktu</SelectItem>
-                          <SelectItem value="today">Hari Ini</SelectItem>
-                          <SelectItem value="yesterday">Kemarin</SelectItem>
-                          <SelectItem value="week">Minggu Ini</SelectItem>
-                          <SelectItem value="month">Bulan Ini</SelectItem>
-                          <SelectItem value="custom">Rentang Khusus</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    {/* Custom Date Range Picker - shown when custom is selected */}
-                    {pendingFilters.dateRange === 'custom' && (
-                      <div>
-                        <label className="text-sm font-medium mb-2 block">Pilih Rentang Tanggal</label>
-                        <DateRangePicker
-                          date={pendingCustomDateRange}
-                          onDateChange={setPendingCustomDateRange}
-                        />
+                  {/* Pending Cancel/Revision Approval Banner */}
+                  {hasPendingRevision && order.revision_request && (
+                    <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <p className="font-bold flex items-center gap-1.5">
+                          <FileWarning className="h-4 w-4 text-amber-700" />
+                          MENUNGGU PERSETUJUAN MANAGER/OWNER (
+                          {order.revision_request.type === 'cancel'
+                            ? 'Pembatalan Order'
+                            : 'Revisi Berat'}
+                          )
+                        </p>
+                        <p>
+                          <b>Alasan:</b> {order.revision_request.reason}
+                        </p>
+                        <p className="text-[11px] text-amber-800">
+                          Diajukan oleh {order.revision_request.requested_by}
+                          {order.revision_request.proposed_total
+                            ? ` • Usulan total baru: ${formatRp(order.revision_request.proposed_total)}`
+                            : ''}
+                        </p>
                       </div>
-                    )}
-
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="checkbox"
-                        id="overdue"
-                        checked={pendingFilters.isOverdue}
-                        onChange={(e) => setPendingFilters(prev => ({ ...prev, isOverdue: e.target.checked }))}
-                        className="rounded"
-                      />
-                      <label htmlFor="overdue" className="text-sm font-medium">
-                        Tampilkan hanya pesanan terlambat
-                      </label>
-                    </div>
-                  </div>
-                      
-                      {/* Apply Button */}
-                      <div className="pt-3 border-t">
-                        <Button
-                          onClick={applyFilters}
-                          className="w-full"
-                        >
-                          Terapkan Filter
-                        </Button>
-                      </div>
-                    </div>
-                  </PopoverContent>
-                </Popover>
-              </div>
-            </div>
-
-            {/* Pending Offline Sync - queued orders not yet in Supabase.
-                Sourced independently from Dexie, not the React Query cache,
-                since there's no optimistic-cache precedent in this codebase
-                to inject synthetic pages into the paginated order list. */}
-            {pendingOfflineOrders.length > 0 && (
-              <Card className="border-pos-warning/40 bg-pos-warning/5">
-                <CardHeader className="pb-3">
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Clock className="h-4 w-4" />
-                    Menunggu Sinkronisasi ({pendingOfflineOrders.length})
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-2">
-                  {pendingOfflineOrders.map((order) => {
-                    const statusLabel: Record<string, string> = {
-                      queued: 'Menunggu sinkronisasi',
-                      syncing: 'Sedang sinkron...',
-                      error_retryable: 'Mencoba lagi otomatis',
-                      error_permanent: 'Gagal - perlu tindakan',
-                    };
-                    return (
-                      <div key={order.id} className="flex items-center justify-between gap-3 rounded-lg border p-3">
-                        <div className="min-w-0">
-                          <p className="truncate font-medium">{order.payload.customer_name}</p>
-                          <p className="text-sm text-muted-foreground">
-                            Rp{order.payload.total_amount.toLocaleString('id-ID')} · {statusLabel[order.status] || order.status}
-                          </p>
-                          {order.status === 'error_permanent' && order.lastError && (
-                            <p className="text-xs text-destructive">
-                              Sinkronisasi gagal pada tahap {order.lastError.step}. Hubungi admin jika berulang.
-                            </p>
-                          )}
-                        </div>
-                        {(order.status === 'error_permanent' || order.status === 'error_retryable') && (
+                      {isApprover && (
+                        <div className="flex gap-2">
+                          <Button
+                            size="sm"
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                            onClick={() => setReviewApprovalTarget({ order, decision: 'approve' })}
+                          >
+                            <ThumbsUp className="h-3.5 w-3.5 mr-1" />
+                            Setujui
+                          </Button>
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={retryingOrderId === order.id}
-                            onClick={() => handleRetryOfflineOrder(order.id)}
+                            className="border-rose-300 text-rose-700"
+                            onClick={() => setReviewApprovalTarget({ order, decision: 'reject' })}
                           >
-                            {retryingOrderId === order.id ? 'Mencoba...' : 'Coba Lagi'}
+                            <ThumbsDown className="h-3.5 w-3.5 mr-1" />
+                            Tolak
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Stage Action Buttons + WA + Cancel/Revision Request (NO DELETE!) */}
+                  {!['completed', 'cancelled'].includes(order.execution_status) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t">
+                      <div className="flex flex-wrap gap-2">
+                        {/* Stage 1: Antrean -> Washer */}
+                        {order.execution_status === 'in_queue' && canDoWasherDryer && (
+                          <Button
+                            size="sm"
+                            className="bg-blue-600 hover:bg-blue-700 text-white"
+                            onClick={() => setWasherOrder(order)}
+                          >
+                            <Waves className="h-4 w-4 mr-1.5" />
+                            Tahap 1: Masuk Washer (Input Pcs)
                           </Button>
                         )}
+
+                        {/* Stage 1 WA + Stage 2 Dryer */}
+                        {order.execution_status === 'washer' && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant={order.wa_washed_sent ? 'outline' : 'default'}
+                              className={
+                                order.wa_washed_sent
+                                  ? 'border-emerald-300 text-emerald-700'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              }
+                              onClick={() => void handleSendWashingWA(order)}
+                            >
+                              <MessageCircle className="h-4 w-4 mr-1.5" />
+                              {order.wa_washed_sent
+                                ? 'WA Sedang Dicuci Terkirim ✓'
+                                : 'Kirim WA: Sedang Dicuci'}
+                            </Button>
+                            {canDoWasherDryer && (
+                              <Button
+                                size="sm"
+                                className="bg-cyan-600 hover:bg-cyan-700 text-white"
+                                onClick={() => setDryerOrder(order)}
+                              >
+                                <CheckCircle2 className="h-4 w-4 mr-1.5" />
+                                Tahap 2: Keluar Dryer (Input Pcs)
+                              </Button>
+                            )}
+                          </>
+                        )}
+
+                        {/* Stage 3a: Keranjang Bersih -> Mulai Setrika */}
+                        {order.execution_status === 'dryer_done' && canDoIroning && (
+                          <Button
+                            size="sm"
+                            className="bg-purple-600 hover:bg-purple-700 text-white"
+                            onClick={() => void handleStartIroning(order)}
+                          >
+                            <Sparkles className="h-4 w-4 mr-1.5" />
+                            Tahap 3: Mulai Setrika
+                          </Button>
+                        )}
+                        {order.execution_status === 'dryer_done' && isApprover && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="border-purple-300 text-purple-800 hover:bg-purple-50 font-bold"
+                            onClick={() => setReassignIroningOrder(order)}
+                          >
+                            <UserCheck className="h-4 w-4 mr-1.5" />
+                            Tugaskan Penyetrika
+                          </Button>
+                        )}
+
+                        {/* Stage 3b: Proses Setrika -> WA Wajib + Selesai Setrika & Packing + Ganti Penyetrika (Manager/Owner) */}
+                        {order.execution_status === 'ironing' && (
+                          <>
+                            {order.ironing_staff_name && (
+                              <Badge className="bg-purple-100 text-purple-900 border border-purple-300 font-bold flex items-center gap-1 px-2.5">
+                                <UserCheck className="h-3.5 w-3.5" />
+                                Penyetrika: {order.ironing_staff_name}
+                              </Badge>
+                            )}
+                            {isApprover && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="border-purple-300 text-purple-800 hover:bg-purple-50 font-bold"
+                                onClick={() => setReassignIroningOrder(order)}
+                              >
+                                <UserCheck className="h-4 w-4 mr-1.5" />
+                                Ganti Penyetrika
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant={order.wa_ironing_sent ? 'outline' : 'default'}
+                              className={
+                                order.wa_ironing_sent
+                                  ? 'border-purple-300 text-purple-700'
+                                  : 'bg-purple-600 hover:bg-purple-700 text-white animate-pulse'
+                              }
+                              onClick={() => void handleSendIroningWA(order)}
+                            >
+                              <MessageCircle className="h-4 w-4 mr-1.5" />
+                              {order.wa_ironing_sent
+                                ? 'WA Sedang Disetrika Terkirim ✓'
+                                : 'WAJIB • Kirim WA: Sedang Disetrika'}
+                            </Button>
+                            {canDoIroning && (
+                              <Button
+                                size="sm"
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                                onClick={() => setIroningOrder(order)}
+                              >
+                                <PackageCheck className="h-4 w-4 mr-1.5" />
+                                Selesai Setrika & Packing (Rak Bawah)
+                              </Button>
+                            )}
+                          </>
+                        )}
+
+                        {/* Stage 4 & 5: Selesai Di Rak -> WA Siap Diambil + Serahkan / Diambil */}
+                        {order.execution_status === 'ready_for_pickup' && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant={order.wa_ready_sent ? 'outline' : 'default'}
+                              className={
+                                order.wa_ready_sent
+                                  ? 'border-emerald-300 text-emerald-700'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              }
+                              onClick={() => void handleSendReadyWA(order)}
+                            >
+                              <MessageCircle className="h-4 w-4 mr-1.5" />
+                              {order.wa_ready_sent
+                                ? 'WA Siap Diambil Terkirim ✓'
+                                : 'Kirim WA: Siap Diambil'}
+                            </Button>
+                            {canDoHandover && (
+                              <Button
+                                size="sm"
+                                className="bg-green-700 hover:bg-green-800 text-white"
+                                onClick={() => setHandoverOrder(order)}
+                              >
+                                <PackageCheck className="h-4 w-4 mr-1.5" />
+                                Serahkan / Diambil
+                              </Button>
+                            )}
+                          </>
+                        )}
                       </div>
-                    );
-                  })}
+
+                      {/* Kasir: Ajukan Batal/Revisi | Manager & Owner: Batalkan Order Langsung */}
+                      {isApprover ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-bold"
+                          onClick={() => setDirectCancelOrder(order)}
+                        >
+                          <Ban className="h-3.5 w-3.5 mr-1" />
+                          Batalkan Order
+                        </Button>
+                      ) : (
+                        !hasPendingRevision && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="border-amber-300 text-amber-800 hover:bg-amber-50 text-xs"
+                            onClick={() => setRevisionOrder(order)}
+                          >
+                            <FileWarning className="h-3.5 w-3.5 mr-1" />
+                            Ajukan Batal / Revisi
+                          </Button>
+                        )
+                      )}
+                    </div>
+                  )}
+
+                  {/* Audit Log Timeline (Visible to Owner & Manager) */}
+                  <OrderAuditLogBadgeList logs={order.manager_audit_logs} />
                 </CardContent>
               </Card>
-            )}
-
-            {/* Payment Summary Cards - Owner Only */}
-            {isOwner && <PaymentSummaryCards orders={filteredOrders} />}
-
-            {/* Mobile-Optimized Orders List */}
-            <Card>
-              {/* <CardHeader className="pb-3 sm:pb-6">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="flex items-center space-x-2">
-                    <Clock className="h-5 w-5" />
-                    <span className="text-lg sm:text-xl">Order History ({totalCount} total)</span>
-                  </CardTitle>
-                </div>
-              </CardHeader> */}
-              <CardContent className="p-2 sm:p-6">
-                {loading && filteredOrders.length === 0 ? (
-                  <SectionLoading text="Memuat pesanan..." />
-                ) : filteredOrders.length === 0 ? (
-                  <div className="text-center py-8">
-                    <AlertTriangle className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                    <h3 className="text-lg font-medium mb-2">Tidak ada pesanan ditemukan</h3>
-                    <p className="text-muted-foreground mb-4">
-                      {hasActiveFilters
-                        ? "Coba sesuaikan filter atau kata kunci pencarian"
-                        : "Belum ada pesanan yang dibuat"}
-                    </p>
-                    {hasActiveFilters && (
-                      <Button variant="outline" onClick={clearFilters}>
-                        Hapus Filter
-                      </Button>
-                    )}
-                  </div>
-                ) : (
-                  <div className="space-y-2 sm:space-y-4">
-                    {/* Use Virtualized List for better performance with responsive height */}
-                    <VirtualizedOrderList
-                      orders={filteredOrders}
-                      onOrderClick={handleViewOrder}
-                      onUpdatePayment={handleUpdatePaymentStatus}
-                      onUpdateExecution={handleUpdateExecutionStatus}
-                      onShowPaymentDialog={handleShowPaymentDialog}
-                      onViewReceipt={handleViewReceipt}
-                      onPrintReceipt={handlePrintReceipt}
-                      onPrintThermal={handleThermalPrint}
-                      onExportReceiptPDF={handleExportReceiptPDF}
-                      onResendNotification={handleResendNotification}
-                      processingOrderId={processingOrderId}
-                      processingAction={processingAction}
-                      height={500} // Fixed responsive height
-                    />
-                  </div>
-                )}
-
-                {/* Load More Button */}
-                {filteredOrders.length > 0 && hasMore && (
-                  <div className="flex justify-center mt-4 sm:mt-6 mb-2 sm:mb-4">
-                    <Button 
-                      variant="outline" 
-                      onClick={handleLoadMore}
-                      disabled={loading}
-                      className="px-8 py-2"
-                    >
-                      {loading ? (
-                        <InlineLoading text="Memuat..." />
-                      ) : (
-                        'Muat Lebih Banyak Pesanan'
-                      )}
-                    </Button>
-                  </div>
-                )}
-                
-                {/* Summary */}
-                {filteredOrders.length > 0 && (
-                  <div className="text-center text-sm text-muted-foreground mt-4 mb-4">
-                    Menampilkan {filteredOrders.length} dari {totalCount} pesanan
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </div>
+            );
+          })}
         </div>
+      )}
 
-        {/* Order Details Dialog */}
-        {selectedOrder && (
-          <OrderDetailsDialog
-            order={selectedOrder}
-            isOpen={showOrderDetails}
-            onClose={() => setShowOrderDetails(false)}
-          />
-        )}
-
-        {/* Cash Payment Dialog */}
-        {cashPaymentOrder && (
-          <CashPaymentDialog
-            isOpen={showCashPaymentDialog}
-            onClose={() => {
-              setShowCashPaymentDialog(false);
-              setCashPaymentOrder(null);
-            }}
-            totalAmount={cashPaymentOrder.total_amount}
-            onSubmit={handleCashPaymentSubmit}
-          />
-        )}
-
-        {/* Thermal Print Dialog */}
-        <ThermalPrintDialog
-          isOpen={showThermalPrintDialog}
-          onClose={() => {
-            setShowThermalPrintDialog(false);
-            setThermalPrintOrder(null);
-          }}
-          orderId={thermalPrintOrder?.id || null}
-          customerName={thermalPrintOrder?.customer_name}
-        />
-
-        {/* Pay Later Payment Dialog */}
-        {payLaterPaymentOrder && (
-          <PayLaterPaymentDialog
-            isOpen={showPayLaterPaymentDialog}
-            onClose={() => {
-              setShowPayLaterPaymentDialog(false);
-              setPayLaterPaymentOrder(null);
-            }}
-            totalAmount={
-              payLaterPaymentOrder.payment_status === 'down_payment' 
-                ? payLaterPaymentOrder.total_amount - (payLaterPaymentOrder.payment_amount || 0)
-                : payLaterPaymentOrder.total_amount
-            }
-            customerPhone={payLaterPaymentOrder.customer_phone}
-            customerName={payLaterPaymentOrder.customer_name}
-            orderId={payLaterPaymentOrder.id}
-            onSubmit={handlePayLaterPaymentSubmit}
-          />
-        )}
-      </div>
+      {/* Production & Verification Modals */}
+      <StartWasherModal
+        open={!!washerOrder}
+        onOpenChange={(o) => !o && setWasherOrder(null)}
+        order={washerOrder}
+        onConfirm={handleStartWasher}
+      />
+      <FinishDryerModal
+        open={!!dryerOrder}
+        onOpenChange={(o) => !o && setDryerOrder(null)}
+        order={dryerOrder}
+        onConfirm={handleFinishDryer}
+      />
+      <FinishIroningModal
+        open={!!ironingOrder}
+        onOpenChange={(o) => !o && setIroningOrder(null)}
+        order={ironingOrder}
+        onConfirmMatch={handleConfirmIroningMatch}
+        onFlagMismatch={handleFlagIroningMismatch}
+        onSendIroningWA={handleSendIroningWA}
+      />
+      <HandoverVerificationModal
+        open={!!handoverOrder}
+        onOpenChange={(o) => !o && setHandoverOrder(null)}
+        order={handoverOrder}
+        onConfirmHandover={handleConfirmHandover}
+      />
+      <RevisionRequestModal
+        open={!!revisionOrder}
+        onOpenChange={(o) => !o && setRevisionOrder(null)}
+        order={revisionOrder}
+        onSubmit={handleSubmitRevision}
+      />
+      <ManagerResolveMismatchModal
+        open={!!resolveMismatchOrder}
+        onOpenChange={(v) => !v && setResolveMismatchOrder(null)}
+        order={resolveMismatchOrder}
+        onConfirm={handleDirectResolveMismatch}
+      />
+      <ManagerReviewApprovalModal
+        open={!!reviewApprovalTarget}
+        onOpenChange={(v) => !v && setReviewApprovalTarget(null)}
+        order={reviewApprovalTarget?.order || null}
+        decision={reviewApprovalTarget?.decision || 'approve'}
+        onConfirm={handleReviewRevisionWithReason}
+      />
+      <ManagerDirectCancelModal
+        open={!!directCancelOrder}
+        onOpenChange={(v) => !v && setDirectCancelOrder(null)}
+        order={directCancelOrder}
+        onConfirm={handleDirectCancelOrder}
+      />
+      <ManagerReassignIroningModal
+        open={!!reassignIroningOrder}
+        onOpenChange={(v) => !v && setReassignIroningOrder(null)}
+        order={reassignIroningOrder}
+        onConfirm={handleReassignIroning}
+      />
+      <OrderOutputActionsDialog
+        open={!!outputOrder}
+        onOpenChange={(o) => !o && setOutputOrder(null)}
+        order={outputOrder}
+        store={{
+          name: currentStore?.store_name || 'Laundry Pro 88',
+          address: currentStore?.store_address,
+          phone: currentStore?.store_phone,
+        }}
+        title="Output Nota, Struk Thermal & Stiker Produksi"
+      />
     </div>
   );
 };

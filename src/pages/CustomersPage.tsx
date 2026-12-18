@@ -63,8 +63,15 @@ import {
   ChevronsLeft,
   ChevronsRight,
   ArrowLeft,
-  Eye
+  Eye,
+  FileSpreadsheet,
+  Upload,
+  Building2,
 } from 'lucide-react';
+import { exportCustomersToExcel } from '@/utils/excelExport';
+import { ImportCustomersExcelModal } from '@/components/customers/ImportCustomersExcelModal';
+import { useAuth } from '@/contexts/AuthContext';
+import { getBranchCodeByStore, getBranchNameById, isOwnerRole } from '@/types/laundryPro88';
 import { AddCustomerDialog } from '@/components/pos/AddCustomerDialog';
 import { EditCustomerDialog } from '@/components/pos/EditCustomerDialog';
 import { CustomerPointsCard } from '@/components/customers/CustomerPointsCard';
@@ -98,8 +105,13 @@ interface PaginationInfo {
 const ITEMS_PER_PAGE = 10;
 
 export const CustomersPage: React.FC = () => {
-  const { currentStore } = useStore();
+  const { currentStore, userStores, isOwner, switchStore } = useStore();
+  const { appRole } = useAuth();
+  const isOwnerOnly = isOwnerRole(appRole);
   const { toast } = useToast();
+  const [exportingExcel, setExportingExcel] = useState(false);
+  const [showImportExcel, setShowImportExcel] = useState(false);
+  const [branchCounts, setBranchCounts] = useState<Record<string, number>>({});
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const DetailsRoot = isMobile ? Drawer : Dialog;
@@ -164,6 +176,7 @@ export const CustomersPage: React.FC = () => {
           )
         `, { count: 'exact' })
         .eq('store_id', currentStore.store_id)
+        .eq('orders.store_id', currentStore.store_id)
         .range((page - 1) * ITEMS_PER_PAGE, page * ITEMS_PER_PAGE - 1)
         .order('created_at', { ascending: false });
 
@@ -200,6 +213,31 @@ export const CustomersPage: React.FC = () => {
       setLoading(false);
     }
   };
+
+  const fetchBranchCustomerCounts = async () => {
+    if (!isOwnerOnly || userStores.length === 0) return;
+    try {
+      const storeIds = userStores.map((s) => s.store_id);
+      const { data } = await supabase
+        .from('customers')
+        .select('id, store_id')
+        .in('store_id', storeIds);
+      const counts: Record<string, number> = {};
+      storeIds.forEach((id) => {
+        counts[id] = 0;
+      });
+      (data || []).forEach((row: any) => {
+        counts[row.store_id] = (counts[row.store_id] || 0) + 1;
+      });
+      setBranchCounts(counts);
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  useEffect(() => {
+    void fetchBranchCustomerCounts();
+  }, [isOwnerOnly, userStores]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     fetchCustomers(pagination.currentPage, debouncedSearchQuery);
@@ -246,14 +284,97 @@ export const CustomersPage: React.FC = () => {
       setDeleteDialogOpen(false);
       setCustomerToDelete(null);
       
-      // Refresh the current page
+      // Refresh the current page & branch counts
       fetchCustomers(pagination.currentPage, debouncedSearchQuery);
+      void fetchBranchCustomerCounts();
     } catch (error: any) {
       toast({
         title: "Error",
         description: error.message || "Failed to delete customer",
         variant: "destructive",
       });
+    }
+  };
+
+  const handleExportCustomersExcel = async () => {
+    if (!currentStore) return;
+    setExportingExcel(true);
+    try {
+      const targetStoreIds =
+        isOwner && userStores.length > 0
+          ? userStores.map((s) => s.store_id)
+          : [currentStore.store_id];
+
+      const storeNameMap: Record<string, string> = {};
+      userStores.forEach((s) => {
+        storeNameMap[s.store_id] = s.store_name;
+      });
+      storeNameMap[currentStore.store_id] = currentStore.store_name;
+
+      const [{ data: allCustomers, error: custErr }, { data: allOrders, error: ordErr }] =
+        await Promise.all([
+          supabase
+            .from('customers')
+            .select('id, name, phone, store_id, created_at')
+            .in('store_id', targetStoreIds)
+            .order('name', { ascending: true }),
+          supabase
+            .from('orders')
+            .select('id, customer_id, customer_phone, store_id, total_amount, order_date, created_at, execution_status')
+            .in('store_id', targetStoreIds),
+        ]);
+
+      if (custErr) throw custErr;
+      if (ordErr) throw ordErr;
+
+      const ordersList = (allOrders || []).filter((o: any) => o.execution_status !== 'cancelled');
+
+      const excelRows = (allCustomers || []).map((c: any) => {
+        const matchedOrders = ordersList.filter(
+          (o: any) =>
+            o.store_id === c.store_id &&
+            (o.customer_id === c.id || (c.phone && o.customer_phone === c.phone))
+        );
+        const totalOrders = matchedOrders.length;
+        const totalSpent = matchedOrders.reduce(
+          (sum: number, o: any) => sum + Number(o.total_amount || 0),
+          0
+        );
+        const latestOrder = matchedOrders
+          .map((o: any) => o.order_date || o.created_at)
+          .filter(Boolean)
+          .sort()
+          .pop();
+
+        return {
+          name: c.name || '-',
+          phone: c.phone || '-',
+          branchName: storeNameMap[c.store_id] || getBranchNameById(c.store_id),
+          totalOrders,
+          totalSpent,
+          lastOrderDate: latestOrder
+            ? new Date(latestOrder).toLocaleDateString('id-ID', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+              })
+            : 'Belum ada order',
+        };
+      });
+
+      await exportCustomersToExcel(excelRows);
+      toast({
+        title: 'Export Excel Berhasil',
+        description: `${excelRows.length} data pelanggan berhasil diunduh (.xlsx).`,
+      });
+    } catch (error: any) {
+      toast({
+        title: 'Error',
+        description: error.message || 'Gagal mengekspor data pelanggan ke Excel',
+        variant: 'destructive',
+      });
+    } finally {
+      setExportingExcel(false);
     }
   };
 
@@ -376,14 +497,40 @@ export const CustomersPage: React.FC = () => {
           title="Customers"
           onBack={() => navigate('/home')}
           trailing={
-            <AddCustomerDialog
-              trigger={
-                <Button size="icon" variant="ghost" className="h-9 w-9" aria-label="Add Customer">
-                  <Plus className="h-5 w-5" />
+            <div className="flex items-center gap-1">
+              {isOwnerOnly && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-9 w-9 text-blue-700"
+                  aria-label="Import Excel"
+                  onClick={() => setShowImportExcel(true)}
+                >
+                  <Upload className="h-5 w-5" />
                 </Button>
-              }
-              onCustomerAdded={() => fetchCustomers(pagination.currentPage, debouncedSearchQuery)}
-            />
+              )}
+              <Button
+                size="icon"
+                variant="ghost"
+                className="h-9 w-9 text-emerald-700"
+                aria-label="Export Excel"
+                disabled={exportingExcel}
+                onClick={handleExportCustomersExcel}
+              >
+                <FileSpreadsheet className="h-5 w-5" />
+              </Button>
+              <AddCustomerDialog
+                trigger={
+                  <Button size="icon" variant="ghost" className="h-9 w-9" aria-label="Add Customer">
+                    <Plus className="h-5 w-5" />
+                  </Button>
+                }
+                onCustomerAdded={() => {
+                  fetchCustomers(pagination.currentPage, debouncedSearchQuery);
+                  void fetchBranchCustomerCounts();
+                }}
+              />
+            </div>
           }
         />
       ) : (
@@ -402,16 +549,114 @@ export const CustomersPage: React.FC = () => {
               <p className="text-sm sm:text-base text-muted-foreground">Manage your customer database</p>
             </div>
           </div>
-          <AddCustomerDialog
-            trigger={
-              <Button className="w-full sm:w-auto">
-                <Plus className="h-4 w-4 mr-2" />
-                Add Customer
+          <div className="flex flex-wrap items-center gap-2">
+            {isOwnerOnly && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowImportExcel(true)}
+                className="w-full sm:w-auto border-blue-300 text-blue-800 bg-blue-50 hover:bg-blue-100 font-bold"
+              >
+                <Upload className="h-4 w-4 mr-2" />
+                Import Excel
               </Button>
-            }
-            onCustomerAdded={() => fetchCustomers(pagination.currentPage, debouncedSearchQuery)}
-          />
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={exportingExcel}
+              onClick={handleExportCustomersExcel}
+              className="w-full sm:w-auto border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 font-bold"
+            >
+              <FileSpreadsheet className="h-4 w-4 mr-2" />
+              {exportingExcel ? 'Mengekspor...' : 'Export Excel (.xlsx)'}
+            </Button>
+            <AddCustomerDialog
+              trigger={
+                <Button className="w-full sm:w-auto">
+                  <Plus className="h-4 w-4 mr-2" />
+                  Add Customer
+                </Button>
+              }
+              onCustomerAdded={() => {
+                fetchCustomers(pagination.currentPage, debouncedSearchQuery);
+                void fetchBranchCustomerCounts();
+              }}
+            />
+          </div>
         </div>
+      )}
+
+      {/* Owner Per-Branch Isolated Filter Tabs with Live Contact Counts */}
+      {isOwnerOnly && userStores.length > 1 ? (
+        <Card className="border-blue-200 bg-white shadow-sm">
+          <CardContent className="p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold uppercase tracking-wide text-slate-600 flex items-center gap-1.5">
+                <Building2 className="h-4 w-4 text-blue-600" />
+                Filter Pelanggan Per Cabang (Terisolasi)
+              </span>
+              <span className="text-xs text-slate-500">
+                Total seluruh cabang:{' '}
+                <b className="text-slate-800">
+                  {Object.values(branchCounts).reduce((sum, n) => sum + n, 0)} kontak
+                </b>
+              </span>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {userStores.map((st) => {
+                const active = currentStore?.store_id === st.store_id;
+                const code = getBranchCodeByStore(st.store_id, st.store_name);
+                const shortName = st.store_name.replace('Laundry Pro 88 - ', '');
+                const count = branchCounts[st.store_id] ?? 0;
+                return (
+                  <button
+                    key={st.store_id}
+                    type="button"
+                    onClick={() => {
+                      switchStore(st.store_id);
+                      setPagination((prev) => ({ ...prev, currentPage: 1 }));
+                    }}
+                    className={`min-h-[48px] rounded-xl border-2 px-3 py-2 flex items-center justify-between gap-2 transition-all ${
+                      active
+                        ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                        : 'border-slate-200 bg-slate-50/70 text-slate-800 hover:border-blue-300 hover:bg-blue-50/50'
+                    }`}
+                  >
+                    <div className="text-left min-w-0">
+                      <p className="font-extrabold text-sm truncate">{shortName}</p>
+                      <p
+                        className={`font-mono text-[10px] font-bold ${
+                          active ? 'text-blue-100' : 'text-slate-500'
+                        }`}
+                      >
+                        {code}
+                      </p>
+                    </div>
+                    <Badge
+                      className={
+                        active
+                          ? 'bg-white text-blue-700 font-black'
+                          : 'bg-white text-slate-800 border border-slate-300 font-black'
+                      }
+                    >
+                      {count}
+                    </Badge>
+                  </button>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      ) : (
+        currentStore && (
+          <div className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-900">
+            <Building2 className="h-4 w-4 text-blue-600" />
+            <span>
+              Menampilkan khusus pelanggan cabang: <b>{currentStore.store_name}</b>
+            </span>
+          </div>
+        )
       )}
 
       {/* Stats Cards */}
@@ -625,16 +870,18 @@ export const CustomersPage: React.FC = () => {
                                 <Edit className="h-4 w-4 mr-2" />
                                 Edit
                               </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleDeleteClick(customer);
-                                }}
-                                className="text-destructive"
-                              >
-                                <Trash2 className="h-4 w-4 mr-2" />
-                                Delete
-                              </DropdownMenuItem>
+                              {isOwner && (
+                                <DropdownMenuItem
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteClick(customer);
+                                  }}
+                                  className="text-destructive"
+                                >
+                                  <Trash2 className="h-4 w-4 mr-2" />
+                                  Delete
+                                </DropdownMenuItem>
+                              )}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </TableCell>
@@ -723,17 +970,19 @@ export const CustomersPage: React.FC = () => {
                   <Edit className="h-4 w-4 mr-2" />
                   Edit
                 </Button>
-                <Button 
-                  variant="destructive" 
-                  className="flex-1"
-                  onClick={() => {
-                    setShowCustomerDetails(false);
-                    handleDeleteClick(selectedCustomer);
-                  }}
-                >
-                  <Trash2 className="h-4 w-4 mr-2" />
-                  Delete
-                </Button>
+                {isOwner && (
+                  <Button 
+                    variant="destructive" 
+                    className="flex-1"
+                    onClick={() => {
+                      setShowCustomerDetails(false);
+                      handleDeleteClick(selectedCustomer);
+                    }}
+                  >
+                    <Trash2 className="h-4 w-4 mr-2" />
+                    Delete
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -747,6 +996,22 @@ export const CustomersPage: React.FC = () => {
         onOpenChange={setShowEditDialog}
         onCustomerUpdated={() => fetchCustomers(pagination.currentPage, debouncedSearchQuery)}
       />
+
+      {/* Import Customers Excel Modal (Owner Only — Strict Per-Branch) */}
+      {isOwnerOnly && (
+        <ImportCustomersExcelModal
+          open={showImportExcel}
+          onOpenChange={setShowImportExcel}
+          onImported={(importedBranchId) => {
+            if (importedBranchId && importedBranchId !== currentStore?.store_id) {
+              switchStore(importedBranchId);
+            }
+            setPagination((prev) => ({ ...prev, currentPage: 1 }));
+            void fetchCustomers(1, debouncedSearchQuery);
+            void fetchBranchCustomerCounts();
+          }}
+        />
+      )}
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>

@@ -6,6 +6,9 @@ export interface Store {
   address?: string;
   phone?: string;
   email?: string;
+  logo_url?: string | null;
+  receipt_terms?: string | null;
+  owner_whatsapp?: string | null;
   owner_id: string;
   is_active: boolean;
   enable_qr: boolean;
@@ -37,6 +40,9 @@ export interface StoreWithOwnershipInfo {
   store_address: string;
   store_phone: string;
   store_email: string;
+  store_logo_url?: string | null;
+  store_receipt_terms?: string | null;
+  store_owner_whatsapp?: string | null;
   is_owner: boolean;
   is_active: boolean;
   enable_qr: boolean;
