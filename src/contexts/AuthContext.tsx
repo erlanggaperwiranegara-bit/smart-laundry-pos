@@ -233,26 +233,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       setLoading(true);
       await authService.signOut();
+    } catch (error) {
+      console.warn('Sign out warning (clearing local session anyway):', error);
+    } finally {
       ++requestSeqRef.current;
       setSession(null);
       setUser(null);
       setClockInAt(null);
       queryClient.clear();
-
-      toast({
-        title: 'Success',
-        description: 'Signed out successfully!',
-      });
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'An error occurred';
-      toast({
-        title: 'Error',
-        description: errorMessage,
-        variant: 'destructive',
-      });
-    } finally {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('selected_store_id');
+      }
       setLoading(false);
     }
+
+    toast({
+      title: 'Berhasil Keluar',
+      description: 'Anda sudah keluar dari sesi aplikasi.',
+    });
   };
 
   const changePassword = async (currentPassword: string, newPassword: string) => {

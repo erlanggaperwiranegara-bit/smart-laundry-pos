@@ -143,6 +143,25 @@ describe('authService (Supabase Auth)', () => {
     expect(localStorage.getItem('auth_session')).toBeNull();
   });
 
+  it('still completes signOut cleanly when Supabase returns Auth session missing!', async () => {
+    const authUserId = '55555555-5555-5555-5555-555555555555';
+    const session = makeSession(authUserId, 'owner@example.com');
+    authService.setSessionState(session, {
+      id: authUserId,
+      email: 'owner@example.com',
+      role: 'laundry_owner',
+      is_active: true,
+    });
+    localStorage.setItem('sb-test-auth-token', '{"access_token":"expired"}');
+    mockAuth.signOut.mockResolvedValue({ error: { message: 'Auth session missing!' } });
+
+    await expect(authService.signOut()).resolves.toBeUndefined();
+
+    expect(authService.isAuthenticated()).toBe(false);
+    expect(authService.getCurrentUser()).toBeNull();
+    expect(localStorage.getItem('sb-test-auth-token')).toBeNull();
+  });
+
   it('delegates onAuthStateChange directly to supabase.auth.onAuthStateChange', () => {
     const unsubscribe = vi.fn();
     mockAuth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe } } });

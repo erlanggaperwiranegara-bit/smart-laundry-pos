@@ -370,12 +370,48 @@ class AuthService {
     }
   }
 
+  private purgeSupabaseAuthStorage(): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('sb-') && key.endsWith('-auth-token')) {
+          keysToRemove.push(key);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
   async signOut(): Promise<void> {
-    const { error } = await supabase.auth.signOut();
-    this.setSessionState(null, null);
-    this.purgeLegacyStorage();
-    if (error) {
-      throw new Error(error.message);
+    let signOutError: { message?: string } | null = null;
+    try {
+      // Use local scope so signing out on one device never revokes sessions on other branch devices,
+      // and never fails with "Auth session missing!" if the server session was already expired/revoked.
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      signOutError = error;
+    } catch (err) {
+      signOutError = { message: err instanceof Error ? err.message : String(err) };
+    } finally {
+      this.setSessionState(null, null);
+      this.purgeLegacyStorage();
+      this.purgeSupabaseAuthStorage();
+    }
+
+    if (signOutError) {
+      const msg = String(signOutError.message || '').toLowerCase();
+      // Treat already-expired/missing session as a successful local sign-out
+      if (
+        msg.includes('auth session missing') ||
+        msg.includes('session_not_found') ||
+        msg.includes('session from session_id claim')
+      ) {
+        return;
+      }
+      console.warn('Supabase signOut returned non-fatal warning:', signOutError.message);
     }
   }
 
