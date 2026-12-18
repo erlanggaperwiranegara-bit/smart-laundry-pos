@@ -42,7 +42,7 @@ interface NavGroup {
 
 export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const { appRole, canIron, homePermissions, user, signOut } = useAuth();
-  const { currentStore, archivedAssignedStore } = useStore();
+  const { currentStore, userStores, archivedAssignedStore } = useStore();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -55,6 +55,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
     appRole === 'setrika' ||
     appRole === 'delivery';
   const isOwner = isOwnerRole(appRole);
+  const activeUserStores = userStores.filter((s) => s.is_active !== false);
+  const canUseBranchSwitcher = isOwner || activeUserStores.length > 1;
   const isHomeRoute = location.pathname === '/home';
   const branchCode = getBranchCodeByStore(currentStore?.store_id, currentStore?.store_name);
 
@@ -361,13 +363,18 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
                 {user?.full_name || user?.email}
               </p>
               <p className="text-xs text-slate-500 hidden sm:block">
-                {ROLE_LABELS[appRole]} • {isOwner ? 'Akses Semua Cabang' : `Cabang ${branchCode}`}
+                {ROLE_LABELS[appRole]} •{' '}
+                {isOwner
+                  ? 'Akses Semua Cabang'
+                  : activeUserStores.length > 1
+                    ? `Cabang Aktif: ${branchCode} (${activeUserStores.length} cabang)`
+                    : `Cabang ${branchCode}`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {isOwner ? (
+            {canUseBranchSwitcher ? (
               <StoreSelector />
             ) : (
               <Badge
@@ -388,7 +395,12 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           </div>
         </header>
 
-        <main className="flex-1 mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 sm:py-6">
+        {/* Key operational pages by active store_id so switching branches cleanly resets
+            drafts, open modals, and Realtime channel subscriptions without cross-branch leakage */}
+        <main
+          key={location.pathname === '/stores' ? 'stores-mgmt' : currentStore?.store_id || 'no-store'}
+          className="flex-1 mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 sm:py-6"
+        >
           {children}
         </main>
       </div>

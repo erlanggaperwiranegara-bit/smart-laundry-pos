@@ -74,6 +74,9 @@ export const StoreArchiveDeleteCard: React.FC<StoreArchiveDeleteCardProps> = ({
     if (stats.expenses_count > 0) historyReasons.push(`${stats.expenses_count} pengeluaran`);
     if (stats.services_count > 0) historyReasons.push(`${stats.services_count} layanan`);
     if (stats.users_count > 0) historyReasons.push(`${stats.users_count} karyawan`);
+    if ((stats.manager_assignments_count || 0) > 0) {
+      historyReasons.push(`${stats.manager_assignments_count} penugasan manager`);
+    }
     if (stats.customers_count > 0) historyReasons.push(`${stats.customers_count} pelanggan`);
     if (stats.ironing_logs_count > 0) historyReasons.push(`${stats.ironing_logs_count} log setrika`);
     if (stats.warehouse_tx_count > 0) historyReasons.push(`${stats.warehouse_tx_count} transaksi gudang`);

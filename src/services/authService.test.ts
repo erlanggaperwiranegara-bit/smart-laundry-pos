@@ -89,6 +89,7 @@ describe('authService (Supabase Auth)', () => {
       role: 'staff',
       store_id: '22222222-2222-2222-2222-222222222222',
       can_iron: false,
+      all_branches: false,
       home_permissions: null,
       is_active: true,
     });

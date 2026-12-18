@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Eye,
   EyeOff,
+  Globe2,
   KeyRound,
   Lock,
   Mail,
@@ -29,6 +31,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import {
   Dialog,
@@ -74,9 +77,14 @@ interface EmployeeRow {
   app_role?: AppRole | null;
   store_id: string | null;
   can_iron?: boolean | null;
+  all_branches?: boolean | null;
   home_permissions?: PartialHomePermissions88;
   is_active: boolean;
   created_at: string;
+}
+
+function isManagerRoleValue(role?: string | null): boolean {
+  return role === 'manager' || role === 'kepala_cabang';
 }
 
 const ROLE_OPTIONS: Array<{ value: ManagedEmployeeRole; label: string; desc: string }> = [
@@ -126,6 +134,10 @@ export const EmployeesPage: React.FC = () => {
   const [storeId, setStoreId] = useState<string>(
     userStores[0]?.store_id || BRANCH_DEFINITIONS[0].id
   );
+  const [createAllBranches, setCreateAllBranches] = useState(false);
+  const [createAssignedStoreIds, setCreateAssignedStoreIds] = useState<string[]>(() => [
+    userStores[0]?.store_id || BRANCH_DEFINITIONS[0].id,
+  ]);
   const [createCanIron, setCreateCanIron] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
@@ -138,6 +150,8 @@ export const EmployeesPage: React.FC = () => {
   const [editTarget, setEditTarget] = useState<EmployeeRow | null>(null);
   const [editRole, setEditRole] = useState<ManagedEmployeeRole>('kasir');
   const [editStoreId, setEditStoreId] = useState<string>(BRANCH_DEFINITIONS[0].id);
+  const [editAllBranches, setEditAllBranches] = useState<boolean>(false);
+  const [editAssignedStoreIds, setEditAssignedStoreIds] = useState<string[]>([]);
   const [editCanIron, setEditCanIron] = useState<boolean>(false);
   const [editHomePermissions, setEditHomePermissions] = useState<HomePermissions88>(() =>
     getDefaultHomePermissionsForRole('kasir')
@@ -161,12 +175,45 @@ export const EmployeesPage: React.FC = () => {
     queryFn: async (): Promise<EmployeeRow[]> => {
       const { data, error } = await supabase
         .from('users')
-        .select('id, email, full_name, phone, role, app_role, store_id, can_iron, home_permissions, is_active, created_at')
+        .select('id, email, full_name, phone, role, app_role, store_id, can_iron, all_branches, home_permissions, is_active, created_at')
         .order('created_at', { ascending: false });
       if (error) throw error;
       return (data || []) as unknown as EmployeeRow[];
     },
   });
+
+  const { data: managerAssignmentsMap = {}, refetch: refetchAssignments } = useQuery({
+    queryKey: ['manager-store-assignments'],
+    queryFn: async (): Promise<Record<string, string[]>> => {
+      try {
+        const { data, error } = await (supabase as any)
+          .from('manager_store_assignments')
+          .select('user_id, store_id');
+        if (error) return {};
+        const map: Record<string, string[]> = {};
+        for (const row of (data || []) as Array<{ user_id: string; store_id: string }>) {
+          if (!map[row.user_id]) map[row.user_id] = [];
+          if (!map[row.user_id].includes(row.store_id)) {
+            map[row.user_id].push(row.store_id);
+          }
+        }
+        return map;
+      } catch {
+        return {};
+      }
+    },
+  });
+
+  const activeBranchIdSet = useMemo(() => new Set(branches.map((b) => b.id)), [branches]);
+
+  const getManagerEffectiveBranchIds = (emp: EmployeeRow): string[] => {
+    if (emp.all_branches) return branches.map((b) => b.id);
+    const assigned = (managerAssignmentsMap[emp.id] || []).filter((id) =>
+      activeBranchIdSet.has(id)
+    );
+    if (assigned.length > 0) return assigned;
+    return emp.store_id && activeBranchIdSet.has(emp.store_id) ? [emp.store_id] : [];
+  };
 
   const filteredEmployees = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -175,6 +222,15 @@ export const EmployeesPage: React.FC = () => {
       if (branchFilter !== 'ALL') {
         if (branchFilter === 'OWNER_ALL') {
           if (resolvedRole !== 'owner') return false;
+        } else if (isManagerRoleValue(resolvedRole)) {
+          if (!emp.all_branches) {
+            const assigned = managerAssignmentsMap[emp.id] || [];
+            const hasAccess =
+              assigned.length > 0
+                ? assigned.includes(branchFilter)
+                : emp.store_id === branchFilter;
+            if (!hasAccess) return false;
+          }
         } else if (emp.store_id !== branchFilter) {
           return false;
         }
@@ -186,12 +242,13 @@ export const EmployeesPage: React.FC = () => {
         (emp.phone || '').toLowerCase().includes(q)
       );
     });
-  }, [employees, branchFilter, search]);
+  }, [employees, branchFilter, search, managerAssignmentsMap]);
 
   const activeCount = employees.filter((e) => e.is_active).length;
   const inactiveCount = employees.length - activeCount;
 
   const resetCreateForm = () => {
+    const defaultBranchId = branches[0]?.id || BRANCH_DEFINITIONS[0].id;
     setFullName('');
     setEmail('');
     setPhone('');
@@ -199,7 +256,23 @@ export const EmployeesPage: React.FC = () => {
     setShowCreatePass(false);
     setAppRole('kasir');
     setCreateCanIron(false);
-    setStoreId(branches[0]?.id || BRANCH_DEFINITIONS[0].id);
+    setCreateAllBranches(false);
+    setCreateAssignedStoreIds([defaultBranchId]);
+    setStoreId(defaultBranchId);
+  };
+
+  const handleToggleCreateBranch = (branchId: string, checked: boolean) => {
+    setCreateAssignedStoreIds((prev) => {
+      const next = checked
+        ? Array.from(new Set([...prev, branchId]))
+        : prev.filter((id) => id !== branchId);
+      if (!checked && storeId === branchId) {
+        setStoreId(next[0] || branches[0]?.id || BRANCH_DEFINITIONS[0].id);
+      } else if (checked && !next.includes(storeId)) {
+        setStoreId(branchId);
+      }
+      return next;
+    });
   };
 
   const handleCreateEmployee = async (e: React.FormEvent) => {
@@ -208,7 +281,26 @@ export const EmployeesPage: React.FC = () => {
       toast.error('Nama lengkap, email, dan password minimal 6 karakter wajib diisi.');
       return;
     }
-    if (appRole !== 'owner' && !storeId) {
+
+    const creatingManager = isManagerRoleValue(appRole);
+    if (creatingManager && !createAllBranches && createAssignedStoreIds.length === 0) {
+      toast.error('Pilih minimal 1 cabang penempatan untuk Manager (atau aktifkan Semua Cabang Aktif).');
+      return;
+    }
+
+    const allowedPrimaryIds = creatingManager
+      ? createAllBranches
+        ? branches.map((b) => b.id)
+        : createAssignedStoreIds
+      : [storeId];
+    const resolvedPrimaryStoreId =
+      appRole === 'owner'
+        ? null
+        : allowedPrimaryIds.includes(storeId)
+          ? storeId
+          : allowedPrimaryIds[0] || branches[0]?.id || null;
+
+    if (appRole !== 'owner' && !resolvedPrimaryStoreId) {
       toast.error('Pilih cabang penempatan karyawan terlebih dahulu.');
       return;
     }
@@ -216,25 +308,37 @@ export const EmployeesPage: React.FC = () => {
     setSubmitting(true);
     try {
       const effectiveCanIron = isPureIroningRole(appRole) ? true : createCanIron;
+      const persistedRole: AppRole = creatingManager ? 'manager' : appRole;
       const created = await authService.manageEmployees<{ user?: { id?: string } }>({
         action: 'create_employee',
         full_name: fullName.trim(),
         email: email.trim().toLowerCase(),
         phone: phone.trim() || null,
         password,
-        app_role: appRole,
-        store_id: appRole === 'owner' ? null : storeId,
+        app_role: persistedRole,
+        store_id: resolvedPrimaryStoreId,
         can_iron: effectiveCanIron,
       });
 
-      if (created?.user?.id && effectiveCanIron) {
-        await authService.ownerUpdateEmployeeAccess({
-          userId: created.user.id,
-          appRole,
-          storeId: appRole === 'owner' ? null : storeId,
-          updateStore: appRole !== 'owner',
-          canIron: effectiveCanIron,
-        });
+      if (created?.user?.id) {
+        if (effectiveCanIron) {
+          await authService.ownerUpdateEmployeeAccess({
+            userId: created.user.id,
+            appRole: persistedRole,
+            storeId: resolvedPrimaryStoreId,
+            updateStore: persistedRole !== 'owner',
+            canIron: effectiveCanIron,
+          });
+        }
+        if (creatingManager && resolvedPrimaryStoreId) {
+          await authService.ownerSyncManagerBranches({
+            userId: created.user.id,
+            isManager: true,
+            allBranches: createAllBranches,
+            assignedStoreIds: createAllBranches ? [] : createAssignedStoreIds,
+            primaryStoreId: resolvedPrimaryStoreId,
+          });
+        }
       }
 
       toast.success(
@@ -243,7 +347,10 @@ export const EmployeesPage: React.FC = () => {
       resetCreateForm();
       setCreateOpen(false);
       queryClient.invalidateQueries({ queryKey: ['employees-list'] });
+      queryClient.invalidateQueries({ queryKey: ['manager-store-assignments'] });
+      queryClient.invalidateQueries({ queryKey: ['ironing-staff-roster'] });
       void refetch();
+      void refetchAssignments();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal membuat akun karyawan');
     } finally {
@@ -312,9 +419,20 @@ export const EmployeesPage: React.FC = () => {
             : resolved === 'delivery'
               ? 'delivery'
               : 'kasir';
+    const fallbackBranch = branches[0]?.id || BRANCH_DEFINITIONS[0].id;
+    const validPrimary =
+      emp.store_id && activeBranchIdSet.has(emp.store_id) ? emp.store_id : fallbackBranch;
+    const existingAssigned = (managerAssignmentsMap[emp.id] || []).filter((id) =>
+      activeBranchIdSet.has(id)
+    );
+    const initialAssigned =
+      existingAssigned.length > 0 ? existingAssigned : validPrimary ? [validPrimary] : [];
+
     setEditTarget(emp);
     setEditRole(mapped);
-    setEditStoreId(emp.store_id || branches[0]?.id || BRANCH_DEFINITIONS[0].id);
+    setEditStoreId(validPrimary);
+    setEditAllBranches(isManagerRoleValue(mapped) ? Boolean(emp.all_branches) : false);
+    setEditAssignedStoreIds(initialAssigned);
     setEditCanIron(isPureIroningRole(mapped) ? true : Boolean(emp.can_iron));
     setEditHomePermissions(resolveHomePermissions(mapped, emp.home_permissions));
     setEditUseRoleDefaults(!emp.home_permissions);
@@ -325,9 +443,36 @@ export const EmployeesPage: React.FC = () => {
     if (isPureIroningRole(nextRole)) {
       setEditCanIron(true);
     }
+    if (!isManagerRoleValue(nextRole)) {
+      setEditAllBranches(false);
+      if (!editStoreId || !activeBranchIdSet.has(editStoreId)) {
+        setEditStoreId(branches[0]?.id || BRANCH_DEFINITIONS[0].id);
+      }
+    } else if (!editAllBranches && editAssignedStoreIds.length === 0) {
+      const initial =
+        editStoreId && activeBranchIdSet.has(editStoreId)
+          ? editStoreId
+          : branches[0]?.id || BRANCH_DEFINITIONS[0].id;
+      setEditAssignedStoreIds([initial]);
+      setEditStoreId(initial);
+    }
     if (editUseRoleDefaults) {
       setEditHomePermissions(getDefaultHomePermissionsForRole(nextRole));
     }
+  };
+
+  const handleToggleEditBranch = (branchId: string, checked: boolean) => {
+    setEditAssignedStoreIds((prev) => {
+      const next = checked
+        ? Array.from(new Set([...prev, branchId]))
+        : prev.filter((id) => id !== branchId);
+      if (!checked && editStoreId === branchId) {
+        setEditStoreId(next[0] || branches[0]?.id || BRANCH_DEFINITIONS[0].id);
+      } else if (checked && !next.includes(editStoreId)) {
+        setEditStoreId(branchId);
+      }
+      return next;
+    });
   };
 
   const handleToggleHomePerm = (key: HomePermissionKey, checked: boolean) => {
@@ -347,10 +492,35 @@ export const EmployeesPage: React.FC = () => {
   const handleSaveEditAccess = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTarget) return;
+
+    const editingAsManager = isManagerRoleValue(editRole);
+    if (editingAsManager && !editAllBranches && editAssignedStoreIds.length === 0) {
+      toast.error('Pilih minimal 1 cabang penempatan untuk Manager (atau aktifkan Semua Cabang Aktif).');
+      return;
+    }
+
+    const allowedPrimaryIds = editingAsManager
+      ? editAllBranches
+        ? branches.map((b) => b.id)
+        : editAssignedStoreIds
+      : [editStoreId];
+
+    const resolvedPrimaryStoreId =
+      editRole === 'owner'
+        ? null
+        : allowedPrimaryIds.includes(editStoreId)
+          ? editStoreId
+          : allowedPrimaryIds[0] || branches[0]?.id || null;
+
+    if (editRole !== 'owner' && !resolvedPrimaryStoreId) {
+      toast.error('Cabang utama / penempatan wajib dipilih.');
+      return;
+    }
+
     setSubmitting(true);
     try {
       const effectiveCanIron = isPureIroningRole(editRole) ? true : editCanIron;
-      const persistedRole: AppRole = editRole === 'kepala_cabang' ? 'manager' : editRole;
+      const persistedRole: AppRole = editingAsManager ? 'manager' : editRole;
       const permsPayload =
         persistedRole === 'owner' || editUseRoleDefaults
           ? null
@@ -359,20 +529,31 @@ export const EmployeesPage: React.FC = () => {
       await authService.ownerUpdateEmployeeAccess({
         userId: editTarget.id,
         appRole: persistedRole,
-        storeId: persistedRole === 'owner' ? null : editStoreId,
+        storeId: resolvedPrimaryStoreId,
         updateStore: true,
         canIron: effectiveCanIron,
         homePermissions: permsPayload,
         updatePermissions: true,
       });
 
+      await authService.ownerSyncManagerBranches({
+        userId: editTarget.id,
+        isManager: editingAsManager,
+        allBranches: editingAsManager ? editAllBranches : false,
+        assignedStoreIds: editingAsManager && !editAllBranches ? editAssignedStoreIds : [],
+        primaryStoreId: resolvedPrimaryStoreId,
+      });
+
       toast.success(
-        `Akses, Rangkap Setrika & Otoritas Beranda ${editTarget.full_name || editTarget.email} diperbarui.`
+        `Akses, Penempatan Cabang & Otoritas Beranda ${editTarget.full_name || editTarget.email} diperbarui.`
       );
       setEditTarget(null);
       queryClient.invalidateQueries({ queryKey: ['employees-list'] });
+      queryClient.invalidateQueries({ queryKey: ['manager-store-assignments'] });
       queryClient.invalidateQueries({ queryKey: ['ironing-staff-roster'] });
+      queryClient.invalidateQueries({ queryKey: ['store-archive-stats'] });
       void refetch();
+      void refetchAssignments();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal memperbarui akses karyawan');
     } finally {
@@ -504,12 +685,23 @@ export const EmployeesPage: React.FC = () => {
                 const resolvedRole: AppRole =
                   (emp.app_role as AppRole) || (emp.role === 'laundry_owner' ? 'owner' : 'kasir');
                 const isSelf = emp.id === currentUser?.id;
+                const isMgr = isManagerRoleValue(resolvedRole);
+                const mgrBranchIds = isMgr ? getManagerEffectiveBranchIds(emp) : [];
                 const branchLabel =
                   resolvedRole === 'owner'
-                    ? 'Semua 4 Cabang'
-                    : emp.store_id
-                      ? `${getBranchShortNameById(emp.store_id)} (${getBranchCodeByStore(emp.store_id)})`
-                      : 'Belum ditempatkan';
+                    ? 'Semua Cabang (Owner)'
+                    : isMgr && emp.all_branches
+                      ? `Semua Cabang (${branches.length} Aktif)`
+                      : isMgr && mgrBranchIds.length > 1
+                        ? mgrBranchIds
+                            .map((id) => {
+                              const b = branches.find((x) => x.id === id);
+                              return b ? b.code : getBranchCodeByStore(id);
+                            })
+                            .join(' • ')
+                        : emp.store_id
+                          ? `${getBranchShortNameById(emp.store_id)} (${getBranchCodeByStore(emp.store_id)})`
+                          : 'Belum ditempatkan';
 
                 return (
                   <div
@@ -560,8 +752,19 @@ export const EmployeesPage: React.FC = () => {
                       <Badge className={`font-bold text-xs ${getRoleBadgeStyle(resolvedRole)}`}>
                         {ROLE_LABELS[resolvedRole] || resolvedRole}
                       </Badge>
-                      <Badge variant="outline" className="text-xs font-semibold flex items-center gap-1">
-                        <Building2 className="h-3 w-3 text-blue-600" />
+                      <Badge
+                        variant="outline"
+                        className={`text-xs font-semibold flex items-center gap-1 ${
+                          isMgr && (emp.all_branches || mgrBranchIds.length > 1)
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-900 font-bold'
+                            : ''
+                        }`}
+                      >
+                        {isMgr && emp.all_branches ? (
+                          <Globe2 className="h-3 w-3 text-emerald-600" />
+                        ) : (
+                          <Building2 className="h-3 w-3 text-blue-600" />
+                        )}
                         {branchLabel}
                       </Badge>
                       {!isPureIroningRole(resolvedRole) && emp.can_iron && (
@@ -737,7 +940,102 @@ export const EmployeesPage: React.FC = () => {
               </div>
             )}
 
-            {appRole !== 'owner' ? (
+            {appRole === 'owner' ? (
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900 font-medium">
+                Peran <b>Owner</b> otomatis memiliki akses penuh ke seluruh cabang.
+              </div>
+            ) : isManagerRoleValue(appRole) ? (
+              <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/40 p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                      <Globe2 className="h-4 w-4 text-emerald-600" />
+                      Semua Cabang Aktif
+                    </p>
+                    <p className="text-[11px] text-emerald-900/80">
+                      Otomatis mencakup semua cabang aktif saat ini maupun cabang baru (tetap tanpa akses keuangan global Owner).
+                    </p>
+                  </div>
+                  <Switch
+                    checked={createAllBranches}
+                    onCheckedChange={(checked) => {
+                      setCreateAllBranches(checked);
+                      if (!checked && createAssignedStoreIds.length === 0 && branches[0]) {
+                        setCreateAssignedStoreIds([branches[0].id]);
+                        setStoreId(branches[0].id);
+                      }
+                    }}
+                  />
+                </div>
+
+                {!createAllBranches && (
+                  <div className="space-y-2 border-t border-emerald-200 pt-2.5">
+                    <Label className="text-xs font-extrabold text-slate-800">
+                      Pilih Cabang Penugasan (Min. 1 Cabang) *
+                    </Label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {branches.map((b) => {
+                        const checked = createAssignedStoreIds.includes(b.id);
+                        return (
+                          <label
+                            key={b.id}
+                            className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 cursor-pointer text-xs font-bold ${
+                              checked
+                                ? 'border-emerald-500 bg-white text-emerald-950'
+                                : 'border-slate-200 bg-white/70 text-slate-700'
+                            }`}
+                          >
+                            <Checkbox
+                              checked={checked}
+                              onCheckedChange={(v) => handleToggleCreateBranch(b.id, Boolean(v))}
+                            />
+                            <span className="truncate">
+                              {b.name.replace('Laundry Pro 88 - ', '')} ({b.code})
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {createAssignedStoreIds.length === 0 && (
+                      <p className="text-[11px] font-bold text-rose-700">
+                        Wajib memilih minimal 1 cabang sebelum menyimpan.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1.5 border-t border-emerald-200 pt-2.5">
+                  <Label className="text-xs font-extrabold text-slate-800">
+                    Cabang Utama (Default Login) *
+                  </Label>
+                  <Select
+                    value={
+                      (createAllBranches ? branches : branches.filter((b) => createAssignedStoreIds.includes(b.id))).some(
+                        (b) => b.id === storeId
+                      )
+                        ? storeId
+                        : (createAllBranches ? branches[0]?.id : createAssignedStoreIds[0]) || ''
+                    }
+                    onValueChange={setStoreId}
+                    disabled={!createAllBranches && createAssignedStoreIds.length === 0}
+                  >
+                    <SelectTrigger className="h-11 bg-white">
+                      <SelectValue placeholder="Pilih cabang utama..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(createAllBranches
+                        ? branches
+                        : branches.filter((b) => createAssignedStoreIds.includes(b.id))
+                      ).map((b) => (
+                        <SelectItem key={b.id} value={b.id}>
+                          {b.name} ({b.code})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            ) : (
               <div className="space-y-1.5">
                 <Label className="font-bold">Penempatan Cabang *</Label>
                 <Select value={storeId} onValueChange={setStoreId}>
@@ -752,10 +1050,6 @@ export const EmployeesPage: React.FC = () => {
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-            ) : (
-              <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900 font-medium">
-                Peran <b>Owner</b> otomatis memiliki akses penuh ke seluruh 4 cabang.
               </div>
             )}
 
@@ -840,7 +1134,7 @@ export const EmployeesPage: React.FC = () => {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveEditAccess} className="space-y-4 py-1">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-3">
               <div className="space-y-1.5">
                 <Label className="font-bold">Peran / Role</Label>
                 <Select
@@ -859,9 +1153,121 @@ export const EmployeesPage: React.FC = () => {
                   </SelectContent>
                 </Select>
               </div>
-              {editRole !== 'owner' && (
+
+              {/* Warning when demoting from Manager to another non-Owner role */}
+              {editTarget &&
+                isManagerRoleValue(editTarget.app_role) &&
+                !isManagerRoleValue(editRole) &&
+                editRole !== 'owner' && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 flex items-start gap-2">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Peran diubah dari <b>Manager</b> ke <b>{ROLE_LABELS[editRole]}</b>: opsi{' '}
+                      <b>Semua Cabang</b> otomatis dimatikan dan penugasan multi-cabang lama akan
+                      dihapus. Karyawan hanya akan mengakses 1 cabang penempatan di bawah.
+                    </span>
+                  </div>
+                )}
+
+              {editRole !== 'owner' && isManagerRoleValue(editRole) ? (
+                <div className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/40 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                        <Globe2 className="h-4 w-4 text-emerald-600" />
+                        Semua Cabang Aktif
+                      </p>
+                      <p className="text-[11px] text-emerald-900/80">
+                        Otomatis mencakup semua cabang aktif saat ini maupun cabang baru (kecuali cabang arsip). Tetap tanpa akses Laporan Keuangan global Owner, Karyawan, & Arsip Cabang.
+                      </p>
+                    </div>
+                    <Switch
+                      checked={editAllBranches}
+                      onCheckedChange={(checked) => {
+                        setEditAllBranches(checked);
+                        if (!checked && editAssignedStoreIds.length === 0) {
+                          const fallback =
+                            editStoreId && activeBranchIdSet.has(editStoreId)
+                              ? editStoreId
+                              : branches[0]?.id || BRANCH_DEFINITIONS[0].id;
+                          setEditAssignedStoreIds([fallback]);
+                          setEditStoreId(fallback);
+                        }
+                      }}
+                    />
+                  </div>
+
+                  {!editAllBranches && (
+                    <div className="space-y-2 border-t border-emerald-200 pt-2.5">
+                      <Label className="text-xs font-extrabold text-slate-800">
+                        Pilih Cabang Penugasan Manager (Min. 1 Cabang) *
+                      </Label>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {branches.map((b) => {
+                          const checked = editAssignedStoreIds.includes(b.id);
+                          return (
+                            <label
+                              key={b.id}
+                              className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 cursor-pointer text-xs font-bold ${
+                                checked
+                                  ? 'border-emerald-500 bg-white text-emerald-950'
+                                  : 'border-slate-200 bg-white/70 text-slate-700'
+                              }`}
+                            >
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={(v) => handleToggleEditBranch(b.id, Boolean(v))}
+                              />
+                              <span className="truncate">
+                                {b.name.replace('Laundry Pro 88 - ', '')} ({b.code})
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      {editAssignedStoreIds.length === 0 && (
+                        <p className="text-[11px] font-bold text-rose-700">
+                          Wajib memilih minimal 1 cabang sebelum menyimpan.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5 border-t border-emerald-200 pt-2.5">
+                    <Label className="text-xs font-extrabold text-slate-800">
+                      Cabang Utama (Default Login) *
+                    </Label>
+                    <Select
+                      value={
+                        (editAllBranches
+                          ? branches
+                          : branches.filter((b) => editAssignedStoreIds.includes(b.id))
+                        ).some((b) => b.id === editStoreId)
+                          ? editStoreId
+                          : (editAllBranches ? branches[0]?.id : editAssignedStoreIds[0]) || ''
+                      }
+                      onValueChange={setEditStoreId}
+                      disabled={!editAllBranches && editAssignedStoreIds.length === 0}
+                    >
+                      <SelectTrigger className="h-11 bg-white">
+                        <SelectValue placeholder="Pilih cabang utama..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(editAllBranches
+                          ? branches
+                          : branches.filter((b) => editAssignedStoreIds.includes(b.id))
+                        ).map((b) => (
+                          <SelectItem key={b.id} value={b.id}>
+                            {b.name} ({b.code})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              ) : editRole !== 'owner' ? (
                 <div className="space-y-1.5">
-                  <Label className="font-bold">Penempatan Cabang</Label>
+                  <Label className="font-bold">Penempatan Cabang *</Label>
                   <Select value={editStoreId} onValueChange={setEditStoreId}>
                     <SelectTrigger className="h-11">
                       <SelectValue />
@@ -875,7 +1281,7 @@ export const EmployeesPage: React.FC = () => {
                     </SelectContent>
                   </Select>
                 </div>
-              )}
+              ) : null}
             </div>
 
             {editRole !== 'owner' && (

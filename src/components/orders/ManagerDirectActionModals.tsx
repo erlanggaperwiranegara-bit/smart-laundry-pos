@@ -642,15 +642,28 @@ export const ManagerReassignIroningModal: React.FC<ReassignIroningModalProps> = 
 
     void (async () => {
       try {
-        const { data } = await supabase
-          .from('users')
-          .select('id, full_name, email, app_role, can_iron, store_id, is_active')
-          .eq('store_id', order.store_id)
-          .eq('is_active', true);
-
-        const eligible = ((data || []) as unknown as IroningStaffOption[]).filter(
-          (u) => u.app_role === 'setrika' || u.app_role === 'operator' || Boolean(u.can_iron)
+        let eligible: IroningStaffOption[] = [];
+        const { data: rpcData, error: rpcErr } = await (supabase as any).rpc(
+          'get_eligible_ironing_staff_for_stores',
+          { p_store_ids: [order.store_id] }
         );
+
+        if (!rpcErr && Array.isArray(rpcData)) {
+          eligible = (rpcData as IroningStaffOption[]).filter(
+            (u) => u.is_active !== false
+          );
+        } else {
+          const { data } = await supabase
+            .from('users')
+            .select('id, full_name, email, app_role, can_iron, store_id, is_active')
+            .eq('store_id', order.store_id)
+            .eq('is_active', true);
+
+          eligible = ((data || []) as unknown as IroningStaffOption[]).filter(
+            (u) => u.app_role === 'setrika' || u.app_role === 'operator' || Boolean(u.can_iron)
+          );
+        }
+
         setStaffList(eligible);
         const defaultTarget =
           eligible.find((u) => u.id !== order.ironing_staff_id) || eligible[0];

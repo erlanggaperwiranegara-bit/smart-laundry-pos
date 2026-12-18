@@ -19,6 +19,7 @@ export interface StoreArchiveStats88 {
   customers_count: number;
   users_count: number;
   active_users_count: number;
+  manager_assignments_count?: number;
   ironing_logs_count: number;
   warehouse_tx_count: number;
   points_count: number;
@@ -44,6 +45,7 @@ export interface User {
   app_role?: AppRole;
   store_id?: string;
   can_iron?: boolean;
+  all_branches?: boolean;
   home_permissions?: PartialHomePermissions88;
   is_active: boolean;
 }
@@ -125,6 +127,7 @@ class AuthService {
     app_role?: AppRole | null;
     store_id?: string | null;
     can_iron?: boolean | null;
+    all_branches?: boolean | null;
     home_permissions?: PartialHomePermissions88;
     is_active: boolean;
   }): User {
@@ -136,6 +139,7 @@ class AuthService {
       role: row.role as 'staff' | 'laundry_owner',
       store_id: row.store_id ?? undefined,
       can_iron: Boolean(row.can_iron),
+      all_branches: Boolean(row.all_branches),
       home_permissions: row.home_permissions ?? null,
       is_active: row.is_active,
     };
@@ -148,7 +152,7 @@ class AuthService {
   async fetchUserProfile(authUserId: string): Promise<User | null> {
     const { data, error } = await supabase
       .from('users')
-      .select('id, email, full_name, phone, role, app_role, store_id, can_iron, home_permissions, is_active')
+      .select('id, email, full_name, phone, role, app_role, store_id, can_iron, all_branches, home_permissions, is_active')
       .eq('id', authUserId)
       .maybeSingle();
 
@@ -653,6 +657,95 @@ class AuthService {
     });
     if (error) {
       throw new Error(error.message || 'Gagal memperbarui otoritas karyawan');
+    }
+  }
+
+  async ownerSyncManagerBranches(params: {
+    userId: string;
+    isManager: boolean;
+    allBranches: boolean;
+    assignedStoreIds: string[];
+    primaryStoreId: string | null;
+  }): Promise<void> {
+    await this.requireAuthenticatedUserId();
+
+    if (!params.isManager) {
+      // Non-manager: clear all manager_store_assignments rows (owner_update_employee_access already forces all_branches = false)
+      const { error: clearErr } = await (supabase as any)
+        .from('manager_store_assignments')
+        .delete()
+        .eq('user_id', params.userId);
+      if (clearErr) {
+        throw new Error(clearErr.message || 'Gagal membersihkan penugasan multi-cabang lama');
+      }
+      return;
+    }
+
+    if (!params.primaryStoreId) {
+      throw new Error('Cabang utama Manager wajib dipilih.');
+    }
+
+    const { error: scopeErr } = await (supabase as any).rpc('owner_set_manager_scope', {
+      p_user_id: params.userId,
+      p_all_branches: params.allBranches,
+      p_primary_store_id: params.primaryStoreId,
+    });
+    if (scopeErr) {
+      throw new Error(scopeErr.message || 'Gagal menyimpan cakupan cabang Manager');
+    }
+
+    if (params.allBranches) {
+      // Clear custom rows so empty test stores are not blocked by stale explicit assignments
+      const { error: clearErr } = await (supabase as any)
+        .from('manager_store_assignments')
+        .delete()
+        .eq('user_id', params.userId);
+      if (clearErr) {
+        throw new Error(clearErr.message || 'Gagal menyelaraskan penugasan semua cabang');
+      }
+      return;
+    }
+
+    const uniqueIds = Array.from(new Set(params.assignedStoreIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      throw new Error('Pilih minimal 1 cabang penempatan untuk Manager.');
+    }
+
+    // Fetch existing assignments so we only delete removed ones and upsert added ones
+    const { data: existingRows, error: fetchErr } = await (supabase as any)
+      .from('manager_store_assignments')
+      .select('store_id')
+      .eq('user_id', params.userId);
+    if (fetchErr) {
+      throw new Error(fetchErr.message || 'Gagal membaca penugasan cabang Manager');
+    }
+
+    const existingIds = new Set<string>(
+      ((existingRows || []) as Array<{ store_id: string }>).map((r) => r.store_id)
+    );
+    const toRemove = Array.from(existingIds).filter((id) => !uniqueIds.includes(id));
+    const toInsert = uniqueIds
+      .filter((id) => !existingIds.has(id))
+      .map((store_id) => ({ user_id: params.userId, store_id }));
+
+    if (toRemove.length > 0) {
+      const { error: delErr } = await (supabase as any)
+        .from('manager_store_assignments')
+        .delete()
+        .eq('user_id', params.userId)
+        .in('store_id', toRemove);
+      if (delErr) {
+        throw new Error(delErr.message || 'Gagal menghapus cabang lama Manager');
+      }
+    }
+
+    if (toInsert.length > 0) {
+      const { error: insErr } = await (supabase as any)
+        .from('manager_store_assignments')
+        .upsert(toInsert, { onConflict: 'user_id,store_id' });
+      if (insErr) {
+        throw new Error(insErr.message || 'Gagal menyimpan penugasan cabang Manager');
+      }
     }
   }
 

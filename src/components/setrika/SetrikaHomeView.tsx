@@ -252,11 +252,12 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
 
     setBusyOrderId(order.id);
     try {
+      const orderStoreId = order.store_id || storeId;
       const { data: latest } = await supabase
         .from('orders')
         .select('id, execution_status, ironing_staff_id, ironing_staff_name')
         .eq('id', order.id)
-        .eq('store_id', storeId)
+        .eq('store_id', orderStoreId)
         .maybeSingle();
 
       const latestRow = latest as unknown as LaundryOrder88 | null;
@@ -284,7 +285,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
           mismatch_note: null,
         } as any)
         .eq('id', order.id)
-        .eq('store_id', storeId);
+        .eq('store_id', orderStoreId);
 
       if (error) throw error;
 
@@ -338,6 +339,8 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
       const orderCode = getOrderDisplayCode(finishTarget);
       const refPcs = finishTarget.dryer_pcs ?? finishTarget.washer_pcs ?? null;
 
+      const orderStoreId = finishTarget.store_id || storeId;
+
       // 1. Update order to next production stage + permanent snapshot columns
       const { error: orderErr } = await supabase
         .from('orders')
@@ -359,15 +362,15 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
           mismatch_note: null,
         } as any)
         .eq('id', finishTarget.id)
-        .eq('store_id', storeId);
+        .eq('store_id', orderStoreId);
 
       if (orderErr) throw orderErr;
 
-      // 2. Permanently record immutable productivity snapshot
+      // 2. Permanently record immutable productivity snapshot strictly under the order's original store_id
       const { error: logErr } = await (supabase as any).from('ironing_productivity_logs').insert({
         order_id: finishTarget.id,
         order_code: orderCode,
-        store_id: storeId,
+        store_id: orderStoreId,
         customer_name: finishTarget.customer_name,
         staff_id: staffId,
         staff_name: staffName,
@@ -463,15 +466,18 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-2 border-t">
             <span>{formatTodayDateID()}</span>
-            {myActiveCount > 0 ? (
-              <span className="font-bold text-purple-700">
-                Sedang dikerjakan Anda: {myActiveCount} order
-              </span>
-            ) : (
-              <span>Cabang khusus: {branchCode}</span>
-            )}
+            <div className="flex items-center gap-2">
+              <Badge className="bg-blue-600 text-white font-mono text-[11px] font-bold">
+                Cabang Aktif: {currentStore?.store_name?.replace('Laundry Pro 88 - ', '') || branchCode} ({branchCode})
+              </Badge>
+              {myActiveCount > 0 && (
+                <span className="font-bold text-purple-700">
+                  Aktif Anda: {myActiveCount}
+                </span>
+              )}
+            </div>
           </div>
         </CardContent>
       </Card>

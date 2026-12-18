@@ -160,6 +160,22 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
       }>
     > => {
       try {
+        const { data: rpcData, error: rpcErr } = await (supabase as any).rpc(
+          'get_eligible_ironing_staff_for_stores',
+          { p_store_ids: targetStoreIds }
+        );
+        if (!rpcErr && Array.isArray(rpcData)) {
+          return (rpcData as Array<{
+            id: string;
+            full_name: string | null;
+            email: string;
+            app_role?: string | null;
+            can_iron?: boolean | null;
+            store_id: string | null;
+            is_active?: boolean;
+          }>).filter((u) => u.is_active !== false && !!u.store_id);
+        }
+
         const { data, error } = await supabase
           .from('users')
           .select('id, full_name, email, app_role, can_iron, store_id, is_active')

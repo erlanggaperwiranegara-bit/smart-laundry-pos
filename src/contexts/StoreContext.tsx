@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { authService } from '@/services/authService';
 import { StoreContextType, StoreWithOwnershipInfo } from '@/types/multi-tenant';
 import { useToast } from '@/hooks/use-toast';
@@ -26,6 +27,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [loading, setLoading] = useState(true);
   const [isSwitching, setIsSwitching] = useState(false);
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const { user, loading: authLoading } = useAuth(); // Get user and auth hydration state from AuthContext
 
   // Determine isOwner based on current store's ownership, not global user role
@@ -101,7 +103,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // Auto-select store based on priority:
       // 1. Current store if still active & accessible
       // 2. Persisted store if active & accessible
-      // 3. First available active store
+      // 3. User's primary/default store_id (Cabang Utama) if active & accessible
+      // 4. First available active store
+      const primaryStore = user?.store_id
+        ? operationalPool.find((s) => s.store_id === user.store_id) || null
+        : null;
+
       if (operationalPool.length > 0) {
         setCurrentStore(currentStoreState => {
           const refreshedCurrent = currentStoreState
@@ -113,6 +120,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           
           if (targetStore) {
             return targetStore;
+          }
+
+          if (primaryStore) {
+            persistStoreId(primaryStore.store_id);
+            return primaryStore;
           }
           
           persistStoreId(operationalPool[0].store_id);
@@ -139,41 +151,47 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [isSwitching]);
 
   const switchStore = (storeId: string) => {
-    
     if (isSwitching) {
       return;
     }
-    
-    const store = userStores.find(s => s.store_id === storeId);
+
+    const store = userStores.find((s) => s.store_id === storeId && s.is_active !== false);
     if (store) {
       setIsSwitching(true);
-      
+
       // Update current store first
       setCurrentStore(store);
-      
+
       // Then persist to localStorage
       try {
         persistStoreId(store.store_id);
       } catch (error) {
         console.error('Error persisting store ID:', error);
       }
-      
-      // Show toast notification last (and make it optional)
+
+      // Invalidate operational queries so newly selected branch loads fresh data immediately
+      try {
+        void queryClient.invalidateQueries();
+      } catch {
+        // ignore
+      }
+
+      // Show toast notification
       try {
         toast({
-          title: "Store Switched",
-          description: `Now working in: ${store.store_name}`,
+          title: 'Cabang Aktif Berpindah',
+          description: `Sekarang aktif di: ${store.store_name}`,
         });
       } catch (error) {
         console.error('Error showing toast:', error);
       }
-      
+
       // Reset switching flag after a short delay
       setTimeout(() => {
         setIsSwitching(false);
-      }, 500);
+      }, 350);
     } else {
-      console.error('Store not found with ID:', storeId);
+      console.error('Active store not found with ID:', storeId);
     }
   };
 

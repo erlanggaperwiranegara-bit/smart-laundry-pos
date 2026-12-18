@@ -62,7 +62,7 @@ const THREE_DAYS_MS = 3 * 24 * 3600 * 1000;
 const NEAR_DEADLINE_MS = 6 * 3600 * 1000;
 
 export const OwnerManagerDashboard: React.FC = () => {
-  const { userStores, switchStore } = useStore();
+  const { currentStore, userStores, switchStore } = useStore();
   const { user, appRole, homePermissions } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -80,12 +80,18 @@ export const OwnerManagerDashboard: React.FC = () => {
     decision: 'approve' | 'reject';
   } | null>(null);
 
+  // Owner can aggregate across all active branches or filter 1 branch.
+  // Manager is ALWAYS isolated strictly to the single active branch selected in Branch Switcher.
   const targetStoreIds = useMemo(() => {
+    if (!isOwner) {
+      const own = currentStore?.store_id || activeOperationalStores[0]?.store_id;
+      return own ? [own] : [];
+    }
     if (selectedBranchFilter === 'ALL') {
       return activeOperationalStores.map((s) => s.store_id);
     }
     return [selectedBranchFilter];
-  }, [selectedBranchFilter, activeOperationalStores]);
+  }, [isOwner, selectedBranchFilter, currentStore?.store_id, activeOperationalStores]);
 
   // 1. Live cash-basis daily revenue ledger (Order Lunas + DP + Pelunasan hari ini)
   const {
@@ -403,8 +409,8 @@ export const OwnerManagerDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* Filter Per Cabang atau Gabungan Cabang Aktif (Owner multi-cabang vs Manager 1 cabang) */}
-      {activeOperationalStores.length > 1 ? (
+      {/* Filter Per Cabang atau Gabungan Cabang Aktif (Khusus Owner; Manager selalu terisolasi per 1 cabang aktif) */}
+      {isOwner && activeOperationalStores.length > 1 ? (
         <div className="rounded-2xl border bg-white p-3.5 flex flex-wrap items-center gap-2 shadow-sm">
           <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500 flex items-center gap-1.5 mr-1">
             <Building2 className="h-4 w-4 text-blue-600" />
@@ -440,13 +446,25 @@ export const OwnerManagerDashboard: React.FC = () => {
             );
           })}
         </div>
-      ) : activeOperationalStores[0] ? (
-        <div className="rounded-2xl border border-blue-200 bg-blue-50/60 px-4 py-3 flex items-center gap-2 text-sm font-bold text-blue-950">
-          <Building2 className="h-4 w-4 text-blue-600" />
-          <span>Cabang Penempatan: {activeOperationalStores[0].store_name}</span>
-          <Badge className="bg-blue-600 text-white font-mono">
-            {getBranchCodeByStore(activeOperationalStores[0].store_id, activeOperationalStores[0].store_name)}
-          </Badge>
+      ) : (currentStore || activeOperationalStores[0]) ? (
+        <div className="rounded-2xl border border-blue-200 bg-blue-50/60 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-sm font-bold text-blue-950">
+          <div className="flex items-center gap-2">
+            <Building2 className="h-4 w-4 text-blue-600" />
+            <span>
+              Cabang Aktif: {(currentStore || activeOperationalStores[0]).store_name}
+            </span>
+            <Badge className="bg-blue-600 text-white font-mono">
+              {getBranchCodeByStore(
+                (currentStore || activeOperationalStores[0]).store_id,
+                (currentStore || activeOperationalStores[0]).store_name
+              )}
+            </Badge>
+          </div>
+          {!isOwner && activeOperationalStores.length > 1 && (
+            <span className="text-xs font-medium text-blue-800">
+              Terisolasi 1 cabang • Ganti cabang lewat pemilih cabang di kanan atas
+            </span>
+          )}
         </div>
       ) : null}
 
