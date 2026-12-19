@@ -992,7 +992,8 @@ export function generateThermalPrintBundleHtml(
     receipt_terms?: string | null;
   },
   paperWidthMm: 58 | 80 = 58,
-  mode: ThermalPrintMode = 'both'
+  mode: ThermalPrintMode = 'both',
+  cashierName?: string | null
 ): string {
   const code = getOrderDisplayCode(order);
   const last4 = getLast4Phone(order.customer_phone);
@@ -1050,13 +1051,16 @@ export function generateThermalPrintBundleHtml(
   const receiptSection = `
   <section class="section-block">
     ${logoHtml}
-    <div class="center bold title-store">${escapeHtml(store.name)}</div>
+    <div class="center bold title-store">LAUNDRY PRO 88</div>
+    <div class="center bold small">${escapeHtml(store.name)}</div>
     <div class="center small">${escapeHtml(store.address || '')}</div>
-    <div class="center small">WA: ${escapeHtml(store.phone || '-')}</div>
+    <div class="center small">WA/Telp: ${escapeHtml(store.phone || '-')}</div>
     <div class="divider"></div>
     <div class="center code">${escapeHtml(code)}</div>
+    <div class="small">Tgl Masuk: ${formatDateTimeID(order.order_date || order.created_at)}</div>
+    ${cashierName ? `<div class="small">Kasir: <b>${escapeHtml(cashierName)}</b></div>` : ''}
     <div class="small">Pelanggan: <b>${escapeHtml(order.customer_name)} • ${last4}</b></div>
-    <div class="small">Tanggal: ${formatDateTimeID(order.order_date || order.created_at)}</div>
+    <div class="small">No. HP: ${escapeHtml(order.customer_phone || '-')}</div>
     <div class="small">Est. Selesai: <b>${formatDateTimeID(order.estimated_completion)}</b></div>
     <div class="divider"></div>
     ${itemsHtml}
@@ -1083,7 +1087,7 @@ export function generateThermalPrintBundleHtml(
     ${remaining > 0 ? `<div class="row bold"><span>SISA TAGIHAN</span><span>${formatRp(remaining)}</span></div>` : ''}
     <div class="divider"></div>
     <div class="small terms">${termsHtml}</div>
-    <div class="center small" style="margin-top:6px;"><b>Terima Kasih - ${escapeHtml(store.name)}</b></div>
+    <div class="center small" style="margin-top:6px;"><b>Terima kasih telah mencuci di Laundry Pro 88</b></div>
   </section>`;
 
   const cutLine = `

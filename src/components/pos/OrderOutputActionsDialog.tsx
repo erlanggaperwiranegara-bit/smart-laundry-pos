@@ -4,6 +4,7 @@ import {
   MessageCircle,
   Printer,
   Scissors,
+  Settings,
   Tag,
   Copy,
   ExternalLink,
@@ -20,7 +21,14 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from 'sonner';
+import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
+import { useThermalPrinter } from '@/contexts/ThermalPrinterContext';
+import { PrinterSettingsModal } from '@/components/thermal/PrinterSettingsModal';
+import {
+  PRINT_METHOD_LABELS,
+  buildOrderReceiptEscPosBytes,
+} from '@/utils/thermalEscPos';
 import {
   DEFAULT_RECEIPT_TERMS,
   buildOrderCreatedWAMessage,
@@ -66,9 +74,21 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
   onReturnHome,
 }) => {
   const [activeTab, setActiveTab] = useState<'actions' | 'wa' | 'thermal' | 'sticker'>('actions');
-  const [paperWidth, setPaperWidth] = useState<58 | 80>(58);
   const [printMode, setPrintMode] = useState<ThermalPrintMode>('both');
+  const [printerSettingsOpen, setPrinterSettingsOpen] = useState(false);
+  const { user } = useAuth();
   const { userStores, currentStore } = useStore();
+  const {
+    settings: printerSettings,
+    setPaperWidth,
+    connectionStatus,
+    connectedDeviceName,
+    isPrinting,
+    printEscPos,
+  } = useThermalPrinter();
+
+  const paperWidth = printerSettings.paperWidth;
+  const cashierName = user?.full_name || user?.email || undefined;
 
   if (!order) return null;
 
@@ -92,20 +112,26 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
   const waMessage = buildOrderCreatedWAMessage(order, resolvedStore.name);
   const waUrl = buildWhatsAppUrl(order.customer_phone, waMessage);
 
-  const handlePrintBundle = (mode: ThermalPrintMode = printMode) => {
-    const html = generateThermalPrintBundleHtml(order, resolvedStore, paperWidth, mode);
-    const ok = openPrintHtmlWindow(html);
-    if (!ok) {
-      toast.error('Popup cetak diblokir browser. Izinkan popup untuk mencetak struk.');
-    } else {
-      const modeLabel =
-        mode === 'both'
-          ? 'Nota + Label (Sekaligus)'
-          : mode === 'receipt_only'
-            ? 'Hanya Nota'
-            : 'Hanya Label Produksi';
-      toast.success(`Menyiapkan Cetak Thermal ${paperWidth}mm — ${modeLabel} (${orderCode})`);
-    }
+  const handlePrintBundle = async (mode: ThermalPrintMode = printMode) => {
+    const modeLabel =
+      mode === 'both'
+        ? 'Nota + Label'
+        : mode === 'receipt_only'
+          ? 'Nota Pelanggan'
+          : 'Label Produksi';
+    const html = generateThermalPrintBundleHtml(
+      order,
+      resolvedStore,
+      paperWidth,
+      mode,
+      cashierName
+    );
+    const escPosBytes = buildOrderReceiptEscPosBytes(order, resolvedStore, {
+      paperWidth,
+      mode,
+      cashierName,
+    });
+    await printEscPos(escPosBytes, html, `${modeLabel} (${orderCode})`);
   };
 
   const handleSendWA = () => {
@@ -122,7 +148,9 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
     }
   };
 
-  const handlePrintThermal = () => handlePrintBundle(printMode);
+  const handlePrintThermal = () => {
+    void handlePrintBundle(printMode);
+  };
 
   const handlePrintSticker = () => {
     const html = generateProductionStickerHtml(order, resolvedStore.name);
@@ -135,6 +163,7 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
   };
 
   return (
+    <>
     <Dialog
       open={open}
       onOpenChange={(next) => {
@@ -222,19 +251,27 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                 </div>
               </div>
 
-              {/* Action 2: 1-Printer Thermal Print (Nota + Label / Hanya Nota / Hanya Label) */}
+              {/* Action 2: 1-Printer Thermal Print (RawBT / Web Bluetooth / Browser 58mm & 80mm) */}
               <div className="rounded-xl border-2 border-blue-200 bg-blue-50/60 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <p className="font-bold text-blue-900 text-sm">
-                      2. Cetak Thermal 1 Printer (58mm / 80mm)
+                    <p className="font-bold text-blue-900 text-sm flex flex-wrap items-center gap-1.5">
+                      <span>2. Cetak Struk Thermal ({paperWidth}mm)</span>
+                      <Badge variant="secondary" className="text-[10px] font-bold">
+                        {PRINT_METHOD_LABELS[printerSettings.printMethod]}
+                        {printerSettings.printMethod === 'web_bluetooth'
+                          ? connectionStatus === 'connected'
+                            ? ` • ${connectedDeviceName || 'Terhubung'}`
+                            : ' • Belum Terhubung'
+                          : ''}
+                      </Badge>
                     </p>
                     <p className="text-xs text-blue-800/80">
                       Cetak Nota Pelanggan + Label Produksi keranjang sekaligus dengan garis potong,
                       atau cetak salah satu.
                     </p>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button
                       type="button"
                       size="sm"
@@ -262,16 +299,27 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                     >
                       Preview
                     </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs font-bold bg-white border-blue-300 text-blue-900"
+                      onClick={() => setPrinterSettingsOpen(true)}
+                    >
+                      <Settings className="h-3.5 w-3.5 mr-1" />
+                      Atur Printer
+                    </Button>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <Button
                     type="button"
+                    disabled={isPrinting}
                     className="h-12 px-3 text-xs font-extrabold bg-blue-600 hover:bg-blue-700 text-white"
                     onClick={() => {
                       setPrintMode('both');
-                      handlePrintBundle('both');
+                      void handlePrintBundle('both');
                     }}
                   >
                     <Printer className="h-4 w-4 mr-1.5 shrink-0" />
@@ -279,11 +327,12 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                   </Button>
                   <Button
                     type="button"
+                    disabled={isPrinting}
                     variant="outline"
                     className="h-12 px-3 text-xs font-bold bg-white border-blue-300 text-blue-900 hover:bg-blue-100"
                     onClick={() => {
                       setPrintMode('receipt_only');
-                      handlePrintBundle('receipt_only');
+                      void handlePrintBundle('receipt_only');
                     }}
                   >
                     <Printer className="h-4 w-4 mr-1.5 shrink-0" />
@@ -291,11 +340,12 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                   </Button>
                   <Button
                     type="button"
+                    disabled={isPrinting}
                     variant="outline"
                     className="h-12 px-3 text-xs font-bold bg-white border-amber-300 text-amber-900 hover:bg-amber-50"
                     onClick={() => {
                       setPrintMode('label_only');
-                      handlePrintBundle('label_only');
+                      void handlePrintBundle('label_only');
                     }}
                   >
                     <Tag className="h-4 w-4 mr-1.5 shrink-0" />
@@ -655,5 +705,10 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
         )}
       </DialogContent>
     </Dialog>
+    <PrinterSettingsModal
+      open={printerSettingsOpen}
+      onOpenChange={setPrinterSettingsOpen}
+    />
+    </>
   );
 };

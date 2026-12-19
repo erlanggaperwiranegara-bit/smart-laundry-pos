@@ -13,6 +13,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  Printer,
   Shirt,
   Sparkles,
   UserCog,
@@ -23,8 +24,10 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { StoreSelector } from '@/components/stores/StoreSelector';
+import { PrinterSettingsModal } from '@/components/thermal/PrinterSettingsModal';
 import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
+import { useThermalPrinter } from '@/contexts/ThermalPrinterContext';
 import { getBranchCodeByStore, isOwnerRole, ROLE_LABELS } from '@/types/laundryPro88';
 
 interface AppLayoutProps {
@@ -43,11 +46,13 @@ interface NavGroup {
 export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
   const { appRole, canIron, homePermissions, user, signOut } = useAuth();
   const { currentStore, userStores, archivedAssignedStore } = useStore();
+  const { settings: printerSettings, connectionStatus: printerConnStatus } = useThermalPrinter();
   const location = useLocation();
   const navigate = useNavigate();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [printerSettingsOpen, setPrinterSettingsOpen] = useState(false);
 
   const isFieldRole =
     appRole === 'kasir' ||
@@ -122,6 +127,18 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             </Button>
 
             <div className="flex items-center gap-2">
+              {appRole === 'kasir' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPrinterSettingsOpen(true)}
+                  className="h-11 px-3 text-xs font-bold border-slate-300 text-slate-800"
+                  title="Pengaturan Printer Thermal"
+                >
+                  <Printer className="h-4 w-4 sm:mr-1.5 text-blue-600" />
+                  <span className="hidden sm:inline">Printer {printerSettings.paperWidth}mm</span>
+                </Button>
+              )}
               <Badge className="bg-blue-600 text-white font-mono text-xs px-2.5 py-1">
                 {branchCode}
               </Badge>
@@ -143,6 +160,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
         <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-4 sm:px-6 sm:py-6">
           {children}
         </main>
+        <PrinterSettingsModal open={printerSettingsOpen} onOpenChange={setPrinterSettingsOpen} />
       </div>
     );
   }
@@ -374,6 +392,23 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           </div>
 
           <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPrinterSettingsOpen(true)}
+              className="h-10 px-3 text-xs font-bold border-slate-300 text-slate-800 hover:bg-slate-50"
+              title="Pengaturan Printer Thermal"
+            >
+              <Printer className="h-4 w-4 sm:mr-1.5 text-blue-600" />
+              <span className="hidden md:inline">Printer ({printerSettings.paperWidth}mm)</span>
+              {printerSettings.printMethod === 'web_bluetooth' && (
+                <span
+                  className={`ml-1.5 h-2 w-2 rounded-full inline-block ${
+                    printerConnStatus === 'connected' ? 'bg-emerald-500' : 'bg-slate-400'
+                  }`}
+                />
+              )}
+            </Button>
             {canUseBranchSwitcher ? (
               <StoreSelector />
             ) : (
@@ -404,6 +439,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
           {children}
         </main>
       </div>
+      <PrinterSettingsModal open={printerSettingsOpen} onOpenChange={setPrinterSettingsOpen} />
     </div>
   );
 };

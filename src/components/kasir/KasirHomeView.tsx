@@ -39,6 +39,8 @@ import { Badge } from '@/components/ui/badge';
 import { CloseShiftModal } from '@/components/kasir/CloseShiftModal';
 import { QuickPickupModal } from '@/components/kasir/QuickPickupModal';
 import { KasirExpenseModal } from '@/components/kasir/KasirExpenseModal';
+import { PrinterSettingsModal } from '@/components/thermal/PrinterSettingsModal';
+import { useThermalPrinter } from '@/contexts/ThermalPrinterContext';
 import {
   FinishDryerModal,
   HandoverVerificationModal,
@@ -80,6 +82,8 @@ export const KasirHomeView: React.FC = () => {
   const [showCloseShift, setShowCloseShift] = useState(false);
   const [showQuickPickup, setShowQuickPickup] = useState(false);
   const [showExpenseModal, setShowExpenseModal] = useState(false);
+  const [showPrinterSettings, setShowPrinterSettings] = useState(false);
+  const { settings: printerSettings, connectionStatus: printerConnStatus } = useThermalPrinter();
 
   // Keep activeTab always synced to the first allowed tab if Owner disables a tab
   useEffect(() => {
@@ -417,6 +421,23 @@ export const KasirHomeView: React.FC = () => {
                 Tutup Shift / Cek Laci
               </Button>
             )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setShowPrinterSettings(true)}
+              className="h-12 px-3.5 text-sm font-bold border-slate-300 text-slate-800 bg-slate-50 hover:bg-slate-100 rounded-xl"
+              title="Pengaturan Printer Thermal"
+            >
+              <Printer className="h-5 w-5 mr-1.5 text-blue-600" />
+              <span>Printer {printerSettings.paperWidth}mm</span>
+              {printerSettings.printMethod === 'web_bluetooth' && (
+                <span
+                  className={`ml-1.5 h-2.5 w-2.5 rounded-full inline-block ${
+                    printerConnStatus === 'connected' ? 'bg-emerald-500' : 'bg-slate-400'
+                  }`}
+                />
+              )}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -972,6 +993,11 @@ export const KasirHomeView: React.FC = () => {
         order={revisionOrder}
         onSubmit={handleSubmitRevision}
       />
+      <PrinterSettingsModal
+        open={showPrinterSettings}
+        onOpenChange={setShowPrinterSettings}
+      />
+
       <OrderOutputActionsDialog
         open={!!outputOrder}
         onOpenChange={(o) => !o && setOutputOrder(null)}
