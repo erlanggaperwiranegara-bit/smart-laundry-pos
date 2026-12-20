@@ -67,6 +67,12 @@ import {
   type LaundryOrder88,
   type PaymentMethod88,
 } from '@/types/laundryPro88';
+import {
+  isOrderDirectSetrika,
+  isOrderKasirDoesIroning,
+  isOrderKasirOnly,
+  isOrderNonIroningSetrika,
+} from '@/utils/orderRouting';
 import { getAllowedKasirTabs, type KasirHomeTab } from '@/utils/homePermissions';
 
 const NEAR_DEADLINE_MS = 6 * 3600 * 1000;
@@ -249,7 +255,11 @@ export const KasirHomeView: React.FC = () => {
     toast.success(`WA "Sedang Dicuci" dibuka untuk ${order.customer_name}`);
   };
 
-  const handleFinishDryer = async (order: LaundryOrder88, dryerPcs: number) => {
+  const handleFinishDryer = async (
+    order: LaundryOrder88,
+    dryerPcs: number,
+    rackLocation?: string
+  ) => {
     const washerPcs = Number(order.washer_pcs || 0);
     if (dryerPcs !== washerPcs) {
       const diff = Math.abs(washerPcs - dryerPcs);
@@ -257,11 +267,28 @@ export const KasirHomeView: React.FC = () => {
         execution_status: 'held_mismatch',
         dryer_pcs: dryerPcs,
         mismatch_stage: 'dryer',
-        mismatch_note: `Selisih ${diff} pcs saat keluar Dryer (Washer: ${washerPcs} pcs vs Dryer: ${dryerPcs} pcs). Cek ulang di mesin sebelum lanjut ke Setrika!`,
+        mismatch_note: `Selisih ${diff} pcs saat keluar Dryer (Washer: ${washerPcs} pcs vs Dryer: ${dryerPcs} pcs). Cek ulang di mesin sebelum lanjut!`,
       });
       setActiveTab('attention');
       toast.error(
         `TERTAHAN (SELISIH POTONG): ${getOrderDisplayCode(order)} — Washer ${washerPcs} vs Dryer ${dryerPcs} pcs!`
+      );
+      return;
+    }
+
+    if (isOrderKasirOnly(order)) {
+      const nowIso = new Date().toISOString();
+      const targetRack = rackLocation?.trim() || 'Rak Bawah A1';
+      await updateOrder(order, {
+        execution_status: 'ready_for_pickup',
+        dryer_pcs: dryerPcs,
+        rack_location: targetRack,
+        rack_stored_at: nowIso,
+        mismatch_stage: null,
+        mismatch_note: null,
+      });
+      toast.success(
+        `${getOrderDisplayCode(order)} selesai proses Kasir (${dryerPcs} pcs) → Siap Diambil di ${targetRack}!`
       );
       return;
     }
@@ -730,6 +757,21 @@ export const KasirHomeView: React.FC = () => {
                           <Badge variant="outline" className={`text-xs font-bold ${meta.colorClass}`}>
                             {meta.label}
                           </Badge>
+                          {isOrderKasirDoesIroning(order) && (
+                            <Badge className="bg-amber-100 text-amber-950 border border-amber-300 text-xs font-extrabold">
+                              Kasir: Cuci &amp; Setrika
+                            </Badge>
+                          )}
+                          {isOrderKasirOnly(order) && !isOrderKasirDoesIroning(order) && (
+                            <Badge className="bg-cyan-100 text-cyan-950 border border-cyan-300 text-xs font-bold">
+                              Jalur Kasir (Langsung Rak)
+                            </Badge>
+                          )}
+                          {isOrderDirectSetrika(order) && (
+                            <Badge className="bg-purple-100 text-purple-900 border border-purple-300 text-xs font-bold">
+                              {isOrderNonIroningSetrika(order) ? 'Proses Bersih (Non-Setrika)' : 'Langsung Setrika'}
+                            </Badge>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
@@ -850,15 +892,27 @@ export const KasirHomeView: React.FC = () => {
                               }`}
                             >
                               <MessageCircle className="h-5 w-5 mr-2" />
-                              {order.wa_washed_sent ? 'WA Sedang Dicuci ✓' : 'Kirim WA: Sedang Dicuci'}
+                              {order.wa_washed_sent
+                                ? isOrderKasirDoesIroning(order)
+                                  ? 'WA Sedang Diproses ✓'
+                                  : 'WA Sedang Dicuci ✓'
+                                : isOrderKasirDoesIroning(order)
+                                  ? 'Kirim WA: Sedang Diproses'
+                                  : 'Kirim WA: Sedang Dicuci'}
                             </Button>
                             <Button
                               type="button"
                               onClick={() => setDryerOrder(order)}
-                              className="h-12 px-4 text-sm font-bold bg-sky-600 hover:bg-sky-700 text-white rounded-xl"
+                              className={`h-12 px-4 text-sm font-bold text-white rounded-xl ${
+                                isOrderKasirOnly(order)
+                                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                                  : 'bg-sky-600 hover:bg-sky-700'
+                              }`}
                             >
                               <CheckCircle2 className="h-5 w-5 mr-2" />
-                              Tahap 2: Keluar Dryer (Input Pcs)
+                              {isOrderKasirOnly(order)
+                                ? 'Selesai & Taruh di Rak'
+                                : 'Tahap 2: Keluar Dryer (Input Pcs)'}
                             </Button>
                           </>
                         )}
@@ -877,7 +931,9 @@ export const KasirHomeView: React.FC = () => {
                             <MessageCircle className="h-5 w-5 mr-2" />
                             {order.wa_ironing_sent || order.ironing_wa_sent_at
                               ? `Kirim Ulang WA (Terkirim${order.ironing_wa_sent_at ? ` ${formatTimeID(order.ironing_wa_sent_at)}` : ''})`
-                              : 'Kirim WA'}
+                              : isOrderNonIroningSetrika(order)
+                                ? 'Kirim WA: Sedang Diproses'
+                                : 'Kirim WA'}
                           </Button>
                         )}
 

@@ -13,7 +13,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { usePageTitle } from '@/hooks/usePageTitle';
@@ -47,6 +46,10 @@ interface ServiceFormData {
   category_name: string;
   item_type?: 'service' | 'product';
   skip_production: boolean;
+  skip_washer: boolean;
+  skip_iron: boolean;
+  is_addon: boolean;
+  kasir_does_ironing: boolean;
   unit_price: number;
   kilo_price: number;
   supports_unit: boolean;
@@ -62,6 +65,10 @@ const initialFormData: ServiceFormData = {
   category_name: 'Kiloan',
   item_type: 'service',
   skip_production: false,
+  skip_washer: false,
+  skip_iron: false,
+  is_addon: false,
+  kasir_does_ironing: false,
   unit_price: 0,
   kilo_price: 0,
   supports_unit: true,
@@ -272,17 +279,26 @@ const ServiceManagement = () => {
       const legacyEnum = mapCategoryNameToLegacyEnum(selectedCatName, isProduct);
       const detectedPackageKg = parsePackageWeightKgFromName(formData.name);
 
+      const effectiveSkipWasher = formData.is_addon || formData.skip_production ? true : Boolean(formData.skip_washer);
+      const effectiveSkipIron = formData.is_addon || formData.skip_production ? true : Boolean(formData.skip_iron);
+      const effectiveSkipProduction = effectiveSkipWasher && effectiveSkipIron;
+      const excludeIroning = effectiveSkipProduction || effectiveSkipIron || Boolean(formData.is_addon);
+
       const submitPayload: ServiceFormType = {
         ...formData,
         category: legacyEnum,
         category_name: selectedCatName,
         service_category_group: selectedCatName,
         item_type: isProduct ? 'product' : 'service',
-        skip_production: Boolean(formData.skip_production),
-        count_ironing: formData.skip_production ? false : undefined,
-        ironing_group: formData.skip_production ? 'none' : undefined,
+        skip_production: effectiveSkipProduction,
+        skip_washer: effectiveSkipWasher,
+        skip_iron: effectiveSkipIron,
+        is_addon: Boolean(formData.is_addon),
+        kasir_does_ironing: !effectiveSkipWasher && effectiveSkipIron ? Boolean(formData.kasir_does_ironing) : false,
+        count_ironing: excludeIroning ? false : undefined,
+        ironing_group: excludeIroning ? 'none' : undefined,
         package_weight_kg: detectedPackageKg,
-        duration_value: formData.skip_production ? 0 : formData.duration_value,
+        duration_value: effectiveSkipProduction ? 0 : formData.duration_value,
       };
 
       if (editingService) {
@@ -316,6 +332,10 @@ const ServiceManagement = () => {
       category_name: resolvedCat,
       item_type: service.item_type || 'service',
       skip_production: isServiceInstant(service, allCategories),
+      skip_washer: Boolean(service.skip_washer ?? isServiceInstant(service, allCategories)),
+      skip_iron: Boolean(service.skip_iron ?? isServiceInstant(service, allCategories)),
+      is_addon: Boolean(service.is_addon),
+      kasir_does_ironing: Boolean(service.kasir_does_ironing),
       unit_price: service.unit_price || 0,
       kilo_price: service.kilo_price || 0,
       supports_unit: service.supports_unit,
@@ -831,6 +851,8 @@ const ServiceManagement = () => {
                       category_name: selectedName,
                       item_type: isProduct ? 'product' : 'service',
                       skip_production: isInstantCat,
+                      skip_washer: isInstantCat ? true : formData.skip_washer,
+                      skip_iron: isInstantCat ? true : formData.skip_iron,
                       duration_value: isProduct || isInstantCat ? 0 : formData.duration_value || 1,
                       supports_kilo: isProduct || isInstantCat ? false : formData.supports_kilo,
                     });
@@ -994,33 +1016,60 @@ const ServiceManagement = () => {
               </div>
             </div>
 
-            {/* Owner-only Instant Transaction Toggle */}
+            {/* Owner-only Operational Route Settings (5-Group Dynamic Routing) */}
             {isOwnerOnly && (
-              <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/70 p-3.5 flex items-center justify-between gap-3">
+              <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/70 p-3.5 space-y-3">
                 <div className="space-y-0.5">
-                  <Label
-                    htmlFor="service-skip-production"
-                    className="text-sm font-extrabold text-emerald-950 flex items-center gap-1.5 cursor-pointer"
-                  >
+                  <Label className="text-sm font-extrabold text-emerald-950 flex items-center gap-1.5">
                     <Zap className="h-4 w-4 text-emerald-700" />
-                    Transaksi Instan (Langsung Selesai Tanpa Produksi &amp; Setrika)
+                    Jalur Operasional Layanan (Dinamis)
                   </Label>
                   <p className="text-xs text-emerald-800">
-                    Jika aktif, pesanan layanan ini langsung berstatus Selesai saat Lunas, tanpa
-                    hitung potong baju, dan tidak masuk antrean Washer/Dryer maupun Kinerja Setrika.
+                    Tentukan bagian mana yang mengerjakan layanan ini tanpa hardcode nama.
                   </p>
                 </div>
-                <Switch
-                  id="service-skip-production"
-                  checked={formData.skip_production}
-                  onCheckedChange={(checked) =>
-                    setFormData((prev) => ({
-                      ...prev,
-                      skip_production: Boolean(checked),
-                      duration_value: checked ? 0 : prev.duration_value || 1,
-                    }))
+                <Select
+                  value={
+                    formData.is_addon
+                      ? 'addon'
+                      : formData.skip_washer && formData.skip_iron
+                        ? 'instant'
+                        : formData.skip_washer && !formData.skip_iron
+                          ? 'direct_setrika'
+                          : !formData.skip_washer && formData.skip_iron && formData.kasir_does_ironing
+                            ? 'kasir_cuci_setrika'
+                            : !formData.skip_washer && formData.skip_iron
+                              ? 'kasir_only'
+                              : 'normal'
                   }
-                />
+                  onValueChange={(mode) => {
+                    if (mode === 'addon') {
+                      setFormData((p) => ({ ...p, is_addon: true, skip_washer: true, skip_iron: true, skip_production: true, kasir_does_ironing: false, duration_value: 0 }));
+                    } else if (mode === 'instant') {
+                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: true, skip_iron: true, skip_production: true, kasir_does_ironing: false, duration_value: 0 }));
+                    } else if (mode === 'direct_setrika') {
+                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: true, skip_iron: false, skip_production: false, kasir_does_ironing: false, duration_value: p.duration_value || 1 }));
+                    } else if (mode === 'kasir_cuci_setrika') {
+                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: false, skip_iron: true, skip_production: false, kasir_does_ironing: true, duration_value: p.duration_value || 1 }));
+                    } else if (mode === 'kasir_only') {
+                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: false, skip_iron: true, skip_production: false, kasir_does_ironing: false, duration_value: p.duration_value || 1 }));
+                    } else {
+                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: false, skip_iron: false, skip_production: false, kasir_does_ironing: false, duration_value: p.duration_value || 1 }));
+                    }
+                  }}
+                >
+                  <SelectTrigger className="bg-white">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="normal">Alur Normal: Cuci + Setrika (Washer → Dryer → Setrika → Rak)</SelectItem>
+                    <SelectItem value="direct_setrika">Langsung Bagian Setrika (Lewati Washer &amp; Dryer → /setrika)</SelectItem>
+                    <SelectItem value="kasir_only">Dikerjakan Kasir Saja — Tanpa Setrika (Washer &amp; Dryer → Langsung Rak)</SelectItem>
+                    <SelectItem value="kasir_cuci_setrika">Dikerjakan Kasir Saja — Cuci &amp; Setrika oleh Kasir (Badge Khusus)</SelectItem>
+                    <SelectItem value="instant">Transaksi Instan — Langsung Selesai (Self Service / Minuman)</SelectItem>
+                    <SelectItem value="addon">Item Add-on / Ongkir (Delivery Pickup — Ikut Jalur Item Utama)</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             )}
 

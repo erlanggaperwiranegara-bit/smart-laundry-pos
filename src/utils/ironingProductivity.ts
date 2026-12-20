@@ -136,9 +136,11 @@ export function isExcludedFromIroning(
     count_ironing?: boolean | null;
     ironing_group?: IroningGroup88 | string | null;
     skip_production?: boolean | null;
+    skip_iron?: boolean | null;
+    is_addon?: boolean | null;
   }
 ): boolean {
-  if (item.skip_production === true) return true;
+  if (item.skip_production === true || item.skip_iron === true || item.is_addon === true) return true;
   if (item.count_ironing === false) return true;
   const explicitGroup = parseIroningGroupLabel(item.ironing_group ?? undefined);
   if (explicitGroup === 'none') return true;
@@ -173,8 +175,8 @@ export function isExcludedFromIroning(
     return true;
   }
 
-  // Non-ironing satuan items (sepatu, tas, sandal, keset, helm, karpet, boneka, stroller)
-  if (/\b(sepatu|tas|sandal|keset|helm|karpet|boneka|stroller)\b/.test(nameLower)) {
+  // Non-ironing satuan items (sepatu, shoes, tas, bag, sandal, keset, helm, karpet, boneka, stroller)
+  if (/\b(sepatu|shoes|tas|bag|sandal|keset|helm|karpet|boneka|stroller)\b/.test(nameLower)) {
     return true;
   }
 

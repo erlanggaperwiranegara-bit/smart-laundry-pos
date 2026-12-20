@@ -50,10 +50,13 @@ import {
 } from '@/types/laundryPro88';
 import { parsePackageWeightKgFromName } from '@/utils/ironingProductivity';
 import {
-  classifyCartInstantMode,
   isServiceInstant,
   validateCustomerPhonePOS,
 } from '@/utils/instantOrder';
+import {
+  resolveCartRouting,
+  resolveServiceRoutingFlags,
+} from '@/utils/orderRouting';
 import {
   normalizeCategoryKey,
   resolveDynamicServiceCategoryName,
@@ -137,17 +140,17 @@ export const LaundryPro88POS: React.FC = () => {
   const selectedPayOption = activePaymentMethods.find((m) => m.id === paymentMethod);
   const isCashPayment = Boolean(selectedPayOption?.is_cash || paymentMethod === 'cash');
 
-  // Dynamic Instant Transaction classification (no hardcoded service names)
-  const cartInstantMode = useMemo(
+  // Dynamic 5-group operational routing (no hardcoded service names)
+  const cartRouting = useMemo(
     () =>
-      classifyCartInstantMode(
+      resolveCartRouting(
         cart.map((l) => l.service),
         allCategories
       ),
     [cart, allCategories]
   );
-  const isPureInstantCart = cartInstantMode === 'pure_instant';
-  const isMixedCart = cartInstantMode === 'mixed';
+  const isPureInstantCart = cartRouting.routeKind === 'instant';
+  const isMixedCart = cartRouting.hasInstantOrAddonItems && cartRouting.hasLaundryItems;
 
   // Pure instant cart always defaults directly to Lunas (completed)
   useEffect(() => {
@@ -379,6 +382,11 @@ export const LaundryPro88POS: React.FC = () => {
       const nowIso = new Date().toISOString();
       const estimatedIso = isPureInstantCart ? null : new Date(estimatedCompletion).toISOString();
       const instantPaidComplete = isPureInstantCart && paymentStatus === 'completed';
+      const initialExecStatus = instantPaidComplete
+        ? 'completed'
+        : cartRouting.routeKind === 'direct_setrika'
+          ? 'dryer_done'
+          : 'in_queue';
 
       const { data: insertedOrder, error: orderError } = await supabase
         .from('orders')
@@ -395,9 +403,13 @@ export const LaundryPro88POS: React.FC = () => {
           discount_amount: discountAmount,
           points_redeemed: 0,
           total_amount: totalAmount,
-          execution_status: instantPaidComplete ? 'completed' : 'in_queue',
+          execution_status: initialExecStatus,
           is_instant_order: isPureInstantCart,
           completed_at: instantPaidComplete ? nowIso : null,
+          skip_washer: cartRouting.skipWasher,
+          skip_iron: cartRouting.skipIron,
+          kasir_does_ironing: cartRouting.kasirDoesIroning,
+          is_non_ironing_setrika: cartRouting.isNonIroningSetrika,
           payment_status: paymentStatus,
           payment_method: paymentStatus === 'pending' ? null : paymentMethod,
           payment_amount: amountDueNow,
@@ -429,7 +441,9 @@ export const LaundryPro88POS: React.FC = () => {
           line.mode === 'kilo'
             ? Number(line.service.kilo_price || line.service.unit_price || 0)
             : Number(line.service.unit_price || line.service.kilo_price || 0);
-        const lineIsInstant = isServiceInstant(line.service, allCategories);
+        const lineFlags = resolveServiceRoutingFlags(line.service, allCategories);
+        const excludeIroning =
+          lineFlags.skip_production || lineFlags.skip_iron || lineFlags.is_addon;
         return {
           order_id: insertedOrder.id,
           store_id: storeId,
@@ -445,12 +459,16 @@ export const LaundryPro88POS: React.FC = () => {
             line.service.category_name ||
             line.service.service_category_group ||
             resolveDynamicServiceCategoryName(line.service, allCategories),
-          skip_production: lineIsInstant,
-          count_ironing: lineIsInstant ? false : (line.service.count_ironing ?? null),
-          ironing_group: lineIsInstant ? 'none' : (line.service.ironing_group ?? null),
+          skip_production: lineFlags.skip_production,
+          skip_washer: lineFlags.skip_washer,
+          skip_iron: lineFlags.skip_iron,
+          is_addon: lineFlags.is_addon,
+          kasir_does_ironing: lineFlags.kasir_does_ironing,
+          count_ironing: excludeIroning ? false : (line.service.count_ironing ?? null),
+          ironing_group: excludeIroning ? 'none' : (line.service.ironing_group ?? null),
           package_weight_kg:
             line.service.package_weight_kg ?? parsePackageWeightKgFromName(line.service.name),
-          estimated_completion: isPureInstantCart || lineIsInstant ? undefined : estimatedIso || undefined,
+          estimated_completion: isPureInstantCart || lineFlags.skip_production ? undefined : estimatedIso || undefined,
         };
       });
 
@@ -484,9 +502,11 @@ export const LaundryPro88POS: React.FC = () => {
       toast.success(
         instantPaidComplete
           ? `Transaksi Instan ${completeOrder.order_code || ''} langsung SELESAI! Pendapatan Hari Ini bertambah ${formatRp(amountDueNow)}.`
-          : paymentStatus !== 'pending' && amountDueNow > 0
-            ? `Pesanan ${completeOrder.order_code || ''} disimpan! Pendapatan Hari Ini bertambah ${formatRp(amountDueNow)}.`
-            : `Pesanan ${completeOrder.order_code || ''} disimpan (Belum Bayar / Piutang).`
+          : cartRouting.routeKind === 'direct_setrika'
+            ? `Pesanan ${completeOrder.order_code || ''} langsung masuk Antrean Setrika!${paymentStatus !== 'pending' && amountDueNow > 0 ? ` Pendapatan +${formatRp(amountDueNow)}.` : ''}`
+            : paymentStatus !== 'pending' && amountDueNow > 0
+              ? `Pesanan ${completeOrder.order_code || ''} disimpan! Pendapatan Hari Ini bertambah ${formatRp(amountDueNow)}.`
+              : `Pesanan ${completeOrder.order_code || ''} disimpan (Belum Bayar / Piutang).`
       );
     } catch (err) {
       console.error('Error creating order:', err);
@@ -752,11 +772,34 @@ export const LaundryPro88POS: React.FC = () => {
               </div>
             ) : (
               <>
+                {cartRouting.routeKind === 'direct_setrika' && (
+                  <div className="rounded-xl border border-purple-200 bg-purple-50/80 p-3 text-xs text-purple-950">
+                    <b>Jalur Langsung Bagian Setrika:</b> Pesanan otomatis masuk ke antrean{' '}
+                    <b>/setrika</b> (tanpa melewati tahap Washer &amp; Dryer).
+                    {cartRouting.isNonIroningSetrika && (
+                      <span> Item non-setrika (Sepatu/Tas/Sandal) memakai WA netral &ldquo;diproses / dibersihkan&rdquo; dan tidak masuk Rekap Kinerja Setrika.</span>
+                    )}
+                  </div>
+                )}
+
+                {cartRouting.routeKind === 'kasir_only' && (
+                  <div className="rounded-xl border border-cyan-200 bg-cyan-50/80 p-3 text-xs text-cyan-950 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <b>Jalur Dikerjakan Bagian Kasir Saja:</b> Masuk <b>Washer &amp; Dryer</b> lalu
+                      langsung <b>Siap Diambil di Rak</b> (tidak masuk /setrika maupun Rekap Setrika).
+                    </div>
+                    {cartRouting.kasirDoesIroning && (
+                      <Badge className="bg-amber-100 text-amber-950 border border-amber-300 font-bold text-[11px]">
+                        Kasir: Cuci &amp; Setrika
+                      </Badge>
+                    )}
+                  </div>
+                )}
+
                 {isMixedCart && (
                   <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900">
-                    <b>Keranjang Campuran (Laundry + Instan):</b> Alur produksi &amp; hitung potong
-                    tetap berjalan normal untuk item laundry, sedangkan item <b>Self Service / Minuman</b>{' '}
-                    otomatis dikecualikan dari Rekap Kinerja Setrika.
+                    <b>Keranjang Campuran (Laundry + Instan/Add-on):</b> Item add-on/instan mengikuti
+                    jalur item utama dan otomatis dikecualikan dari Rekap Kinerja Setrika.
                   </div>
                 )}
 

@@ -49,6 +49,12 @@ import {
 } from '@/components/orders/ManagerDirectActionModals';
 import { extractOrderIroningVolume } from '@/utils/ironingProductivity';
 import {
+  isOrderDirectSetrika,
+  isOrderKasirDoesIroning,
+  isOrderKasirOnly,
+  isOrderNonIroningSetrika,
+} from '@/utils/orderRouting';
+import {
   executeOrderCancellationWithRefund,
   getRefundMethodShortLabel,
   type RefundMethodOption,
@@ -181,8 +187,12 @@ export const OrderHistory = () => {
     toast.success(`WA "Sedang Dicuci" dibuka untuk ${order.customer_name}`);
   };
 
-  // Stage 2: Washer -> Dryer -> Keranjang Bersih (with automatic mismatch lock!)
-  const handleFinishDryer = async (order: LaundryOrder88, dryerPcs: number) => {
+  // Stage 2: Washer -> Dryer -> Keranjang Bersih (or directly Siap Diambil di Rak for Kasir-only route!)
+  const handleFinishDryer = async (
+    order: LaundryOrder88,
+    dryerPcs: number,
+    rackLocation?: string
+  ) => {
     const washerPcs = Number(order.washer_pcs || 0);
     if (dryerPcs !== washerPcs) {
       const diff = Math.abs(washerPcs - dryerPcs);
@@ -190,10 +200,27 @@ export const OrderHistory = () => {
         execution_status: 'held_mismatch',
         dryer_pcs: dryerPcs,
         mismatch_stage: 'dryer',
-        mismatch_note: `Selisih ${diff} pcs saat keluar Dryer (Washer: ${washerPcs} pcs vs Dryer: ${dryerPcs} pcs). Cek ulang di mesin sebelum lanjut ke Setrika!`,
+        mismatch_note: `Selisih ${diff} pcs saat keluar Dryer (Washer: ${washerPcs} pcs vs Dryer: ${dryerPcs} pcs). Cek ulang di mesin sebelum lanjut!`,
       });
       toast.error(
         `TERTAHAN (SELISIH POTONG): ${getOrderDisplayCode(order)} — Washer ${washerPcs} pcs vs Dryer ${dryerPcs} pcs!`
+      );
+      return;
+    }
+
+    if (isOrderKasirOnly(order)) {
+      const nowIso = new Date().toISOString();
+      const targetRack = rackLocation?.trim() || 'Rak Bawah A1';
+      await updateOrderFields(order, {
+        execution_status: 'ready_for_pickup',
+        dryer_pcs: dryerPcs,
+        rack_location: targetRack,
+        rack_stored_at: nowIso,
+        mismatch_stage: null,
+        mismatch_note: null,
+      });
+      toast.success(
+        `${getOrderDisplayCode(order)} selesai proses Kasir (${dryerPcs} pcs) → Siap Diambil di ${targetRack}!`
       );
       return;
     }
@@ -260,7 +287,13 @@ export const OrderHistory = () => {
       mismatch_note: null,
     });
 
-    if (staffId) {
+    const hasCountableIroningVolume =
+      volume.paket4KgCount > 0 ||
+      volume.paket7KgCount > 0 ||
+      volume.satuanPcsCount > 0 ||
+      volume.kiloanLainKg > 0;
+
+    if (staffId && hasCountableIroningVolume && !order.skip_iron) {
       try {
         await (supabase as any).from('ironing_productivity_logs').insert({
           order_id: order.id,
@@ -723,6 +756,21 @@ export const OrderHistory = () => {
                             Self Service / Instan
                           </Badge>
                         )}
+                        {isOrderKasirDoesIroning(order) && (
+                          <Badge className="bg-amber-100 text-amber-950 border border-amber-300 font-extrabold">
+                            Kasir: Cuci &amp; Setrika
+                          </Badge>
+                        )}
+                        {isOrderKasirOnly(order) && !isOrderKasirDoesIroning(order) && (
+                          <Badge className="bg-cyan-100 text-cyan-950 border border-cyan-300 font-bold">
+                            Jalur Kasir (Langsung Rak)
+                          </Badge>
+                        )}
+                        {isOrderDirectSetrika(order) && (
+                          <Badge className="bg-purple-100 text-purple-900 border border-purple-300 font-bold">
+                            {isOrderNonIroningSetrika(order) ? 'Proses Bersih (Non-Setrika)' : 'Langsung Setrika'}
+                          </Badge>
+                        )}
                         <Badge
                           variant={remaining > 0 ? 'destructive' : 'secondary'}
                           className="font-semibold"
@@ -960,17 +1008,27 @@ export const OrderHistory = () => {
                             >
                               <MessageCircle className="h-4 w-4 mr-1.5" />
                               {order.wa_washed_sent
-                                ? 'WA Sedang Dicuci Terkirim ✓'
-                                : 'Kirim WA: Sedang Dicuci'}
+                                ? isOrderKasirDoesIroning(order)
+                                  ? 'WA Sedang Diproses Terkirim ✓'
+                                  : 'WA Sedang Dicuci Terkirim ✓'
+                                : isOrderKasirDoesIroning(order)
+                                  ? 'Kirim WA: Sedang Diproses'
+                                  : 'Kirim WA: Sedang Dicuci'}
                             </Button>
                             {canDoWasherDryer && (
                               <Button
                                 size="sm"
-                                className="bg-cyan-600 hover:bg-cyan-700 text-white"
+                                className={
+                                  isOrderKasirOnly(order)
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                    : 'bg-cyan-600 hover:bg-cyan-700 text-white'
+                                }
                                 onClick={() => setDryerOrder(order)}
                               >
                                 <CheckCircle2 className="h-4 w-4 mr-1.5" />
-                                Tahap 2: Keluar Dryer (Input Pcs)
+                                {isOrderKasirOnly(order)
+                                  ? 'Selesai & Taruh di Rak'
+                                  : 'Tahap 2: Keluar Dryer (Input Pcs)'}
                               </Button>
                             )}
                           </>

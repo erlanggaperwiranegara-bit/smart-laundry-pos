@@ -36,6 +36,7 @@ import {
   type LaundryOrder88,
   type PaymentMethod88,
 } from '@/types/laundryPro88';
+import { isOrderKasirDoesIroning, isOrderKasirOnly } from '@/utils/orderRouting';
 
 /* -------------------------------------------------------------------------- */
 /* 1. Tahap 1: Input Jumlah Baju Masuk Washer                                 */
@@ -132,7 +133,7 @@ interface DryerModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   order: LaundryOrder88 | null;
-  onConfirm: (order: LaundryOrder88, dryerPcs: number) => Promise<void>;
+  onConfirm: (order: LaundryOrder88, dryerPcs: number, rackLocation?: string) => Promise<void>;
 }
 
 export const FinishDryerModal: React.FC<DryerModalProps> = ({
@@ -142,25 +143,35 @@ export const FinishDryerModal: React.FC<DryerModalProps> = ({
   onConfirm,
 }) => {
   const [pcsInput, setPcsInput] = useState('');
+  const [rackLocation, setRackLocation] = useState<string>(RACK_LOCATION_OPTIONS[0]);
+  const [customRack, setCustomRack] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (open) setPcsInput('');
+    if (open) {
+      setPcsInput('');
+      setRackLocation(order?.rack_location || RACK_LOCATION_OPTIONS[0]);
+      setCustomRack('');
+    }
   }, [open, order]);
 
   if (!order) return null;
+  const kasirOnly = isOrderKasirOnly(order);
+  const kasirDoesIroning = isOrderKasirDoesIroning(order);
   const washerPcs = Number(order.washer_pcs || 0);
   const dryerPcs = parseInt(pcsInput, 10);
   const hasInput = pcsInput.trim() !== '' && Number.isInteger(dryerPcs) && dryerPcs >= 0;
   const isMismatch = hasInput && dryerPcs !== washerPcs;
+  const finalRack = (customRack.trim() || rackLocation).trim();
+  const canSubmit = hasInput && (isMismatch || !kasirOnly || Boolean(finalRack));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <CheckCircle2 className="h-5 w-5 text-cyan-600" />
-            Tahap 2: Keluar Dryer → Keranjang Bersih
+            {kasirOnly ? 'Selesai Proses Kasir & Taruh di Rak' : 'Tahap 2: Keluar Dryer → Keranjang Bersih'}
           </DialogTitle>
           <DialogDescription>
             Order <b>{getOrderDisplayCode(order)}</b> • {order.customer_name} (••
@@ -168,6 +179,15 @@ export const FinishDryerModal: React.FC<DryerModalProps> = ({
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 py-2">
+          {kasirDoesIroning && (
+            <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
+              <p className="font-extrabold">Kasir: Cuci &amp; Setrika</p>
+              <p>
+                Pastikan item (mis. <b>HORDENG + SETRIKA</b>) sudah selesai dicuci dan disetrika
+                oleh Kasir sebelum ditaruh di rak. Order ini langsung masuk <b>Siap Diambil di Rak</b>.
+              </p>
+            </div>
+          )}
           <div className="rounded-lg border bg-slate-50 p-3 flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-600">
               Jumlah Masuk Washer (Acuan):
@@ -178,7 +198,7 @@ export const FinishDryerModal: React.FC<DryerModalProps> = ({
           </div>
           <div className="space-y-1.5">
             <Label htmlFor="dryer-pcs" className="font-semibold">
-              Jumlah Baju Keluar Dryer (pcs) *
+              {kasirOnly ? 'Jumlah Potong Selesai Diproses (pcs) *' : 'Jumlah Baju Keluar Dryer (pcs) *'}
             </Label>
             <Input
               id="dryer-pcs"
@@ -202,15 +222,50 @@ export const FinishDryerModal: React.FC<DryerModalProps> = ({
                 Jumlah keluar Dryer (<b>{dryerPcs} pcs</b>) TIDAK SAMA dengan masuk Washer (
                 <b>{washerPcs} pcs</b>). Jika disimpan, sistem akan <b>MENGUNCI proses</b> dan
                 mengubah status ke <b>Tertahan (Selisih Potong)</b> agar dicek ulang di mesin
-                sebelum lanjut ke Setrika.
+                sebelum lanjut.
               </p>
             </div>
           )}
 
           {hasInput && !isMismatch && (
             <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-900 font-semibold flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              Jumlah cocok ({dryerPcs} pcs). Siap diserahkan ke bagian Setrika!
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              {kasirOnly
+                ? `Jumlah cocok (${dryerPcs} pcs). Langsung taruh di Rak (tidak masuk antrean Setrika)!`
+                : `Jumlah cocok (${dryerPcs} pcs). Siap diserahkan ke bagian Setrika!`}
+            </div>
+          )}
+
+          {kasirOnly && hasInput && !isMismatch && (
+            <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+              <Label className="text-xs font-extrabold text-emerald-950">
+                Pilih Lokasi Rak Bawah *
+              </Label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {RACK_LOCATION_OPTIONS.map((loc) => (
+                  <button
+                    key={loc}
+                    type="button"
+                    onClick={() => {
+                      setRackLocation(loc);
+                      setCustomRack('');
+                    }}
+                    className={`rounded-lg border px-2 py-2 text-xs font-bold transition-all ${
+                      !customRack.trim() && rackLocation === loc
+                        ? 'bg-emerald-600 text-white border-emerald-700'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-emerald-50'
+                    }`}
+                  >
+                    {loc}
+                  </button>
+                ))}
+              </div>
+              <Input
+                value={customRack}
+                onChange={(e) => setCustomRack(e.target.value)}
+                placeholder="Atau ketik lokasi rak custom (mis: Rak Khusus Hordeng)..."
+                className="h-9 bg-white text-xs"
+              />
             </div>
           )}
         </div>
@@ -220,14 +275,14 @@ export const FinishDryerModal: React.FC<DryerModalProps> = ({
           </Button>
           <Button
             type="button"
-            disabled={!hasInput || saving}
+            disabled={!canSubmit || saving}
             variant={isMismatch ? 'destructive' : 'default'}
-            className={!isMismatch ? 'bg-cyan-600 hover:bg-cyan-700' : ''}
+            className={!isMismatch ? (kasirOnly ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-cyan-600 hover:bg-cyan-700') : ''}
             onClick={async () => {
-              if (!hasInput) return;
+              if (!canSubmit) return;
               setSaving(true);
               try {
-                await onConfirm(order, dryerPcs);
+                await onConfirm(order, dryerPcs, kasirOnly && !isMismatch ? finalRack : undefined);
                 onOpenChange(false);
               } finally {
                 setSaving(false);
@@ -238,7 +293,9 @@ export const FinishDryerModal: React.FC<DryerModalProps> = ({
               ? 'Memproses...'
               : isMismatch
                 ? 'Kunci Order (Tertahan Selisih)'
-                : 'Lolos → Keranjang Bersih'}
+                : kasirOnly
+                  ? 'Selesai & Taruh di Rak'
+                  : 'Lolos → Keranjang Bersih'}
           </Button>
         </DialogFooter>
       </DialogContent>

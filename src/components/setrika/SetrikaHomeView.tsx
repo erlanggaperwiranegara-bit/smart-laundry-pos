@@ -50,6 +50,10 @@ import {
   formatKgNumber,
   resolveIroningLogBreakdown,
 } from '@/utils/ironingProductivity';
+import {
+  isOrderDirectSetrika,
+  isOrderNonIroningSetrika,
+} from '@/utils/orderRouting';
 
 type MainTab = 'queue' | 'achievements';
 type AchievementFilter = 'today' | 'month' | 'custom';
@@ -173,7 +177,10 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
 
   const queueOrders = useMemo(() => {
     const relevant = orders.filter(
-      (o) => o.execution_status === 'dryer_done' || o.execution_status === 'ironing'
+      (o) =>
+        (o.execution_status === 'dryer_done' || o.execution_status === 'ironing') &&
+        !o.skip_iron &&
+        !o.is_instant_order
     );
 
     const rank = (o: LaundryOrder88) => {
@@ -367,31 +374,42 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
       if (orderErr) throw orderErr;
 
       // 2. Permanently record immutable productivity snapshot strictly under the order's original store_id
-      const { error: logErr } = await (supabase as any).from('ironing_productivity_logs').insert({
-        order_id: finishTarget.id,
-        order_code: orderCode,
-        store_id: orderStoreId,
-        customer_name: finishTarget.customer_name,
-        staff_id: staffId,
-        staff_name: staffName,
-        started_at: startedAt,
-        completed_at: completedAt,
-        duration_minutes: durationMinutes,
-        paket_4kg_count: volume.paket4KgCount,
-        paket_7kg_count: volume.paket7KgCount,
-        satuan_pcs_count: volume.satuanPcsCount,
-        kiloan_lain_kg: volume.kiloanLainKg,
-        total_kg: volume.estimatedTotalKg,
-        total_pcs: volume.satuanPcsCount,
-        items_summary: volume.itemsSummaryText,
-      });
+      // Skip log insert for pure non-ironing items (SANDAL, Sepatu, Tas) or skip_iron orders so Rekap Setrika stays pure!
+      const hasCountableIroningVolume =
+        volume.paket4KgCount > 0 ||
+        volume.paket7KgCount > 0 ||
+        volume.satuanPcsCount > 0 ||
+        volume.kiloanLainKg > 0;
 
-      if (logErr) {
-        console.warn('Ironing log insert warning:', logErr);
+      if (hasCountableIroningVolume && !finishTarget.skip_iron) {
+        const { error: logErr } = await (supabase as any).from('ironing_productivity_logs').insert({
+          order_id: finishTarget.id,
+          order_code: orderCode,
+          store_id: orderStoreId,
+          customer_name: finishTarget.customer_name,
+          staff_id: staffId,
+          staff_name: staffName,
+          started_at: startedAt,
+          completed_at: completedAt,
+          duration_minutes: durationMinutes,
+          paket_4kg_count: volume.paket4KgCount,
+          paket_7kg_count: volume.paket7KgCount,
+          satuan_pcs_count: volume.satuanPcsCount,
+          kiloan_lain_kg: volume.kiloanLainKg,
+          total_kg: volume.estimatedTotalKg,
+          total_pcs: volume.satuanPcsCount,
+          items_summary: volume.itemsSummaryText,
+        });
+
+        if (logErr) {
+          console.warn('Ironing log insert warning:', logErr);
+        }
       }
 
       toast.success(
-        `${orderCode} selesai setrika (4 kg: ${formatCountNumber(volume.paket4KgCount)} • 7 kg: ${formatCountNumber(volume.paket7KgCount)} • Satuan: ${volume.satuanPcsCount} pcs • Est: ${formatKgNumber(volume.estimatedTotalKg)} kg) → ${finalRack}!`
+        hasCountableIroningVolume
+          ? `${orderCode} selesai setrika (4 kg: ${formatCountNumber(volume.paket4KgCount)} • 7 kg: ${formatCountNumber(volume.paket7KgCount)} • Satuan: ${volume.satuanPcsCount} pcs • Est: ${formatKgNumber(volume.estimatedTotalKg)} kg) → ${finalRack}!`
+          : `${orderCode} selesai diproses / dibersihkan → ${finalRack}! (Item non-setrika tidak masuk Rekap Kinerja Setrika)`
       );
       setFinishTarget(null);
       refreshAll();
@@ -582,6 +600,13 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
                           <Badge variant="outline" className={`font-bold text-xs ${meta.colorClass}`}>
                             {meta.label}
                           </Badge>
+                          {isOrderDirectSetrika(order) && (
+                            <Badge className="bg-purple-100 text-purple-900 border border-purple-300 text-[11px] font-bold">
+                              {isOrderNonIroningSetrika(order)
+                                ? 'Proses Bersih • Non-Setrika'
+                                : 'Langsung Setrika'}
+                            </Badge>
+                          )}
                         </div>
                         <p className="text-base font-extrabold text-slate-900">
                           {order.customer_name}

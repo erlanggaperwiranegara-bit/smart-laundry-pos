@@ -298,6 +298,10 @@ export interface OrderItem88 {
   ironing_group?: IroningGroup88 | null;
   package_weight_kg?: number | null;
   skip_production?: boolean | null;
+  skip_washer?: boolean | null;
+  skip_iron?: boolean | null;
+  is_addon?: boolean | null;
+  kasir_does_ironing?: boolean | null;
 }
 
 export interface LaundryOrder88 {
@@ -358,6 +362,10 @@ export interface LaundryOrder88 {
   cancel_reason?: string | null;
   is_instant_order?: boolean | null;
   completed_at?: string | null;
+  skip_washer?: boolean | null;
+  skip_iron?: boolean | null;
+  kasir_does_ironing?: boolean | null;
+  is_non_ironing_setrika?: boolean | null;
   order_date?: string;
   estimated_completion?: string | null;
   created_at: string;
@@ -772,6 +780,28 @@ function formatBranchTitleForWA(storeName: string): string {
 export function buildWashingWAMessage(order: LaundryOrder88, storeName: string): string {
   const code = getOrderDisplayCode(order);
   const title = formatBranchTitleForWA(storeName);
+  const kasirIroning =
+    Boolean(order.kasir_does_ironing) ||
+    (order.order_items || []).some((i) => Boolean(i.kasir_does_ironing));
+
+  if (order.skip_iron && kasirIroning) {
+    return (
+      `*Update ${title}*\n\n` +
+      `Yth. Kak *${order.customer_name}*,\n` +
+      `Pesanan Anda dengan kode *${code}* saat ini sedang *diproses (dicuci dan disetrika)*.\n\n` +
+      `Kami akan segera menginformasikan kembali setelah pesanan selesai dikemas dan siap diambil. Terima kasih.`
+    );
+  }
+
+  if (order.skip_iron) {
+    return (
+      `*Update ${title}*\n\n` +
+      `Yth. Kak *${order.customer_name}*,\n` +
+      `Pesanan Anda dengan kode *${code}* saat ini sedang dalam tahap *pencucian & pengeringan*.\n\n` +
+      `Kami akan segera menginformasikan kembali setelah pesanan selesai dikemas dan siap diambil. Terima kasih.`
+    );
+  }
+
   return (
     `*Update ${title}*\n\n` +
     `Yth. Kak *${order.customer_name}*,\n` +
@@ -783,6 +813,28 @@ export function buildWashingWAMessage(order: LaundryOrder88, storeName: string):
 export function buildIroningWAMessage(order: LaundryOrder88, storeName: string): string {
   const code = getOrderDisplayCode(order);
   const title = formatBranchTitleForWA(storeName);
+  const setrikaItems = (order.order_items || []).filter(
+    (i) => !i.is_addon && !i.skip_iron && !i.skip_production
+  );
+  const isNeutralCleaning =
+    Boolean(order.is_non_ironing_setrika) ||
+    (setrikaItems.length > 0 &&
+      setrikaItems.every(
+        (i) =>
+          i.count_ironing === false ||
+          i.ironing_group === 'none' ||
+          /\b(sepatu|shoes|sandal|tas|bag)\b/i.test(i.service_name || '')
+      ));
+
+  if (isNeutralCleaning) {
+    return (
+      `*Update ${title}*\n\n` +
+      `Yth. Kak *${order.customer_name}*,\n` +
+      `Pesanan Anda dengan kode *${code}* saat ini sedang *diproses / dibersihkan*.\n\n` +
+      `Kami akan segera menginformasikan kembali setelah pesanan selesai dikemas dan siap diambil. Terima kasih.`
+    );
+  }
+
   return (
     `*Update ${title}*\n\n` +
     `Yth. Kak *${order.customer_name}*,\n` +

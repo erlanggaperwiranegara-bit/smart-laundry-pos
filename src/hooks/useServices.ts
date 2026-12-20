@@ -21,6 +21,10 @@ export interface ServiceData {
   ironing_group?: IroningGroup88 | null;
   package_weight_kg?: number | null;
   skip_production?: boolean | null;
+  skip_washer?: boolean | null;
+  skip_iron?: boolean | null;
+  is_addon?: boolean | null;
+  kasir_does_ironing?: boolean | null;
   unit_price?: number;
   kilo_price?: number;
   supports_unit: boolean;
@@ -44,6 +48,10 @@ export interface ServiceFormData {
   count_ironing?: boolean | null;
   ironing_group?: IroningGroup88 | null;
   skip_production?: boolean | null;
+  skip_washer?: boolean | null;
+  skip_iron?: boolean | null;
+  is_addon?: boolean | null;
+  kasir_does_ironing?: boolean | null;
   unit_price?: number;
   kilo_price?: number;
   supports_unit: boolean;
