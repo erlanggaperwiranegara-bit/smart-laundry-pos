@@ -172,6 +172,7 @@ export const OrderHistory = () => {
     await updateOrderFields(order, {
       execution_status: 'washer',
       washer_pcs: washerPcs,
+      total_qty_pcs: washerPcs,
       mismatch_stage: null,
       mismatch_note: null,
     });
@@ -293,6 +294,7 @@ export const OrderHistory = () => {
     await updateOrderFields(order, {
       execution_status: 'ready_for_pickup',
       ironing_pcs: ironingPcs,
+      total_qty_pcs: ironingPcs,
       ironing_completed_at: completedAt,
       ironing_snapshot_paket_4kg: volume.paket4KgCount,
       ironing_snapshot_paket_7kg: volume.paket7KgCount,

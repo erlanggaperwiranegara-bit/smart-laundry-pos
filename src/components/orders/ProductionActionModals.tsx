@@ -58,7 +58,10 @@ export const StartWasherModal: React.FC<WasherModalProps> = ({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (open) setPcsInput(order?.washer_pcs ? String(order.washer_pcs) : '');
+    if (open) {
+      const prefill = order?.washer_pcs ?? order?.total_qty_pcs ?? null;
+      setPcsInput(prefill && prefill > 0 ? String(prefill) : '');
+    }
   }, [open, order]);
 
   if (!order) return null;
@@ -91,12 +94,18 @@ export const StartWasherModal: React.FC<WasherModalProps> = ({
               id="washer-pcs"
               type="number"
               min={1}
+              required
               value={pcsInput}
               onChange={(e) => setPcsInput(e.target.value)}
-              placeholder="Contoh: 12"
+              placeholder="Wajib diisi (contoh: 12)"
               className="h-11 text-lg font-bold"
               autoFocus
             />
+            {!valid && (
+              <p className="text-xs font-semibold text-rose-600">
+                Wajib diisi: masukkan jumlah potong pakaian/item (minimal 1 pcs) sebelum melanjutkan proses.
+              </p>
+            )}
           </div>
         </div>
         <DialogFooter>
@@ -204,12 +213,18 @@ export const FinishDryerModal: React.FC<DryerModalProps> = ({
               id="dryer-pcs"
               type="number"
               min={0}
+              required
               value={pcsInput}
               onChange={(e) => setPcsInput(e.target.value)}
               placeholder={`Wajib cocok dengan ${washerPcs} pcs`}
               className="h-11 text-lg font-bold"
               autoFocus
             />
+            {!hasInput && (
+              <p className="text-xs font-semibold text-rose-600">
+                Wajib diisi: masukkan jumlah potong pakaian/item sebelum melanjutkan proses.
+              </p>
+            )}
           </div>
 
           {isMismatch && (
@@ -330,17 +345,23 @@ export const FinishIroningModal: React.FC<IroningFinishModalProps> = ({
 
   useEffect(() => {
     if (open) {
-      setPcsInput('');
+      const prefill =
+        order?.ironing_pcs ??
+        (order?.dryer_pcs == null && order?.washer_pcs == null ? order?.total_qty_pcs : null) ??
+        null;
+      setPcsInput(prefill && prefill > 0 ? String(prefill) : '');
       setRackLocation(order?.rack_location || RACK_LOCATION_OPTIONS[0]);
       setCustomRack('');
     }
   }, [open, order]);
 
   if (!order) return null;
-  const dryerPcs = Number(order.dryer_pcs ?? order.washer_pcs ?? 0);
+  const rawRefPcs = order.dryer_pcs ?? order.washer_pcs ?? order.total_qty_pcs ?? null;
+  const hasRefPcs = rawRefPcs !== null && Number(rawRefPcs) > 0;
+  const dryerPcs = hasRefPcs ? Number(rawRefPcs) : 0;
   const ironingPcs = parseInt(pcsInput, 10);
-  const hasInput = pcsInput.trim() !== '' && Number.isInteger(ironingPcs) && ironingPcs >= 0;
-  const isMismatch = hasInput && ironingPcs !== dryerPcs;
+  const hasInput = pcsInput.trim() !== '' && Number.isInteger(ironingPcs) && ironingPcs >= 1;
+  const isMismatch = hasRefPcs && hasInput && ironingPcs !== dryerPcs;
   const finalRack = customRack.trim() || rackLocation;
 
   return (
@@ -376,12 +397,16 @@ export const FinishIroningModal: React.FC<IroningFinishModalProps> = ({
             </div>
           )}
 
-          <div className="rounded-lg border bg-slate-50 p-3 flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">
-              Jumlah Keluar Dryer (Acuan):
-            </span>
-            <Badge className="bg-cyan-600 text-white text-sm font-bold px-3">{dryerPcs} pcs</Badge>
-          </div>
+          {hasRefPcs && (
+            <div className="rounded-lg border bg-slate-50 p-3 flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">
+                {order.dryer_pcs != null || order.washer_pcs != null
+                  ? 'Jumlah Keluar Dryer (Acuan):'
+                  : 'Jumlah Potong Awal dari Kasir (Acuan):'}
+              </span>
+              <Badge className="bg-cyan-600 text-white text-sm font-bold px-3">{dryerPcs} pcs</Badge>
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <Label htmlFor="ironing-pcs" className="font-semibold">
@@ -390,13 +415,19 @@ export const FinishIroningModal: React.FC<IroningFinishModalProps> = ({
             <Input
               id="ironing-pcs"
               type="number"
-              min={0}
+              min={1}
+              required
               value={pcsInput}
               onChange={(e) => setPcsInput(e.target.value)}
-              placeholder={`Wajib cocok dengan ${dryerPcs} pcs`}
+              placeholder={hasRefPcs ? `Wajib cocok dengan ${dryerPcs} pcs` : 'Wajib diisi (contoh: 12)'}
               className="h-11 text-lg font-bold"
               autoFocus
             />
+            {!hasInput && (
+              <p className="text-xs font-semibold text-rose-600">
+                Wajib diisi: masukkan jumlah potong pakaian/item (minimal 1 pcs) sebelum menyelesaikan proses.
+              </p>
+            )}
           </div>
 
           {isMismatch && (

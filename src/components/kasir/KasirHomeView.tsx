@@ -243,6 +243,7 @@ export const KasirHomeView: React.FC = () => {
     await updateOrder(order, {
       execution_status: 'washer',
       washer_pcs: washerPcs,
+      total_qty_pcs: washerPcs,
       mismatch_stage: null,
       mismatch_note: null,
     });

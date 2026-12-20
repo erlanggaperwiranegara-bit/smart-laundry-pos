@@ -86,6 +86,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
 
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [finishTarget, setFinishTarget] = useState<LaundryOrder88 | null>(null);
+  const [finishPcsInput, setFinishPcsInput] = useState('');
   const [selectedRack, setSelectedRack] = useState<string>(RACK_LOCATION_OPTIONS[0]);
   const [customRack, setCustomRack] = useState('');
   const [submittingFinish, setSubmittingFinish] = useState(false);
@@ -315,16 +316,30 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
       );
       return;
     }
+    const prefillPcs =
+      order.ironing_pcs ?? order.dryer_pcs ?? order.washer_pcs ?? order.total_qty_pcs ?? null;
     setFinishTarget(order);
+    setFinishPcsInput(prefillPcs && prefillPcs > 0 ? String(prefillPcs) : '');
     setSelectedRack(order.rack_location || RACK_LOCATION_OPTIONS[0]);
     setCustomRack('');
   };
+
+  const parsedFinishPcs = parseInt(finishPcsInput.trim(), 10);
+  const isFinishPcsValid =
+    finishPcsInput.trim() !== '' && Number.isInteger(parsedFinishPcs) && parsedFinishPcs >= 1;
 
   // Step 2: Finish ironing, advance production status, & permanently snapshot 4kg/7kg/satuan/lain counts
   const handleConfirmFinish = async () => {
     if (!finishTarget || !staffId || !storeId) return;
     if (finishTarget.ironing_staff_id && finishTarget.ironing_staff_id !== staffId) {
       toast.error('Order ini bukan milik Anda.');
+      return;
+    }
+
+    if (!isFinishPcsValid) {
+      toast.error(
+        'Jumlah Total Potong Pakaian / Item (pcs) wajib diisi minimal 1 pcs sebelum menyelesaikan proses.'
+      );
       return;
     }
 
@@ -345,7 +360,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
 
       const volume = extractOrderIroningVolume(finishTarget.order_items);
       const orderCode = getOrderDisplayCode(finishTarget);
-      const refPcs = finishTarget.dryer_pcs ?? finishTarget.washer_pcs ?? null;
+      const confirmedPcs = parsedFinishPcs;
 
       const orderStoreId = finishTarget.store_id || storeId;
 
@@ -364,7 +379,8 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
           ironing_snapshot_kg: volume.estimatedTotalKg,
           ironing_snapshot_pcs: volume.satuanPcsCount,
           ironing_snapshot_non_clothing_pcs: volume.nonClothingPcsCount,
-          ironing_pcs: refPcs,
+          ironing_pcs: confirmedPcs,
+          total_qty_pcs: confirmedPcs,
           rack_location: finalRack,
           rack_stored_at: completedAt,
           mismatch_stage: null,
@@ -1040,6 +1056,28 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
                 )}
               </div>
 
+              {/* Required Piece Count Confirmation (pre-filled from /pos or Washer/Dryer if available, editable) */}
+              <div className="space-y-1.5">
+                <Label htmlFor="setrika-finish-pcs" className="text-sm font-extrabold text-slate-800">
+                  Jumlah Total Potong Pakaian / Item (pcs) *
+                </Label>
+                <Input
+                  id="setrika-finish-pcs"
+                  type="number"
+                  min={1}
+                  required
+                  value={finishPcsInput}
+                  onChange={(e) => setFinishPcsInput(e.target.value)}
+                  placeholder="Wajib diisi (contoh: 12)"
+                  className="h-11 text-base font-bold"
+                />
+                {!isFinishPcsValid && (
+                  <p className="text-xs font-semibold text-rose-600">
+                    Wajib diisi: masukkan jumlah potong pakaian/item (minimal 1 pcs) sebelum menyelesaikan proses setrika.
+                  </p>
+                )}
+              </div>
+
               {/* Quick tap Rack Location */}
               <div className="space-y-2">
                 <Label className="text-sm font-extrabold text-slate-800 flex items-center gap-1.5">
@@ -1087,7 +1125,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
             </Button>
             <Button
               type="button"
-              disabled={submittingFinish}
+              disabled={submittingFinish || !isFinishPcsValid}
               onClick={() => void handleConfirmFinish()}
               className="h-12 font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl"
             >

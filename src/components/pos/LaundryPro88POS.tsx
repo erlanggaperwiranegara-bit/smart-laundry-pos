@@ -166,10 +166,12 @@ export const LaundryPro88POS: React.FC = () => {
     }).display;
   }, [isPureInstantCart, estimatedCompletion, currentStore?.store_close_hour]);
 
-  const parsedTotalQtyPcs = parseInt(totalQtyPcsInput, 10);
-  const hasValidTotalQtyPcs =
-    !cartRouting.requiresPcs ||
-    (Number.isInteger(parsedTotalQtyPcs) && parsedTotalQtyPcs > 0);
+  const trimmedTotalQtyPcs = totalQtyPcsInput.trim();
+  const parsedTotalQtyPcs = parseInt(trimmedTotalQtyPcs, 10);
+  const hasInvalidTotalQtyPcs =
+    cartRouting.requiresPcs &&
+    trimmedTotalQtyPcs !== '' &&
+    !(Number.isInteger(parsedTotalQtyPcs) && parsedTotalQtyPcs > 0);
 
   // Pure instant cart always defaults directly to Lunas (completed)
   useEffect(() => {
@@ -389,8 +391,8 @@ export const LaundryPro88POS: React.FC = () => {
       );
       return;
     }
-    if (cartRouting.requiresPcs && !hasValidTotalQtyPcs) {
-      toast.error('Jumlah Total Potong Pakaian (pcs) wajib diisi minimal 1 pcs.');
+    if (hasInvalidTotalQtyPcs) {
+      toast.error('Jumlah Total Potong Pakaian (pcs) harus berupa angka bulat minimal 1 pcs (atau kosongkan jika belum dihitung).');
       return;
     }
     if (isPureInstantCart && paymentStatus !== 'completed') {
@@ -420,7 +422,10 @@ export const LaundryPro88POS: React.FC = () => {
             ? 'dryer_done'
             : 'in_queue';
       const resolvedTotalQtyPcs =
-        cartRouting.requiresPcs && Number.isInteger(parsedTotalQtyPcs) && parsedTotalQtyPcs > 0
+        cartRouting.requiresPcs &&
+        trimmedTotalQtyPcs !== '' &&
+        Number.isInteger(parsedTotalQtyPcs) &&
+        parsedTotalQtyPcs > 0
           ? parsedTotalQtyPcs
           : null;
       const recordedCashReceived =
@@ -830,7 +835,7 @@ export const LaundryPro88POS: React.FC = () => {
                 {cartRouting.requiresPcs && (
                   <div className="rounded-xl border-2 border-blue-200 bg-blue-50/50 p-3 space-y-1.5">
                     <Label htmlFor="total-qty-pcs" className="text-xs font-extrabold text-blue-950">
-                      Jumlah Total Potong Pakaian / Item (pcs) *
+                      Jumlah Total Potong Pakaian / Item (pcs)
                     </Label>
                     <Input
                       id="total-qty-pcs"
@@ -838,7 +843,7 @@ export const LaundryPro88POS: React.FC = () => {
                       min={1}
                       value={totalQtyPcsInput}
                       onChange={(e) => setTotalQtyPcsInput(e.target.value)}
-                      placeholder="Wajib diisi (contoh: 12)"
+                      placeholder="Opsional saat terima order (contoh: 12)"
                       className="h-11 max-w-xs bg-white font-bold text-base"
                     />
                     <p className="text-[11px] text-blue-900/80">
@@ -1292,7 +1297,7 @@ export const LaundryPro88POS: React.FC = () => {
                 !selectedCustomer ||
                 cart.length === 0 ||
                 isAddonOnlyInvalid ||
-                !hasValidTotalQtyPcs ||
+                hasInvalidTotalQtyPcs ||
                 isCashShort
               }
               onClick={handleSubmitOrder}
