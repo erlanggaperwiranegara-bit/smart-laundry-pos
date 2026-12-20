@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, Edit2, Trash2, DollarSign, Settings, AlertCircle, ChevronRight, Scale, Package, Upload, Building2, Search, FolderCog } from 'lucide-react';
+import { Plus, Edit2, Trash2, DollarSign, Settings, AlertCircle, ChevronRight, Scale, Package, Upload, Building2, Search, FolderCog, Zap } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useStore } from '@/contexts/StoreContext';
@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { usePageTitle } from '@/hooks/usePageTitle';
@@ -29,6 +30,7 @@ import {
   isOwnerRole,
 } from '@/types/laundryPro88';
 import { parsePackageWeightKgFromName } from '@/utils/ironingProductivity';
+import { isServiceInstant } from '@/utils/instantOrder';
 import {
   findCategoryByName,
   isDuplicateCategoryName,
@@ -44,6 +46,7 @@ interface ServiceFormData {
   category: 'wash' | 'dry' | 'special' | 'ironing' | 'folding' | 'detergent' | 'perfume' | 'softener' | 'other_goods';
   category_name: string;
   item_type?: 'service' | 'product';
+  skip_production: boolean;
   unit_price: number;
   kilo_price: number;
   supports_unit: boolean;
@@ -58,6 +61,7 @@ const initialFormData: ServiceFormData = {
   category: 'wash',
   category_name: 'Kiloan',
   item_type: 'service',
+  skip_production: false,
   unit_price: 0,
   kilo_price: 0,
   supports_unit: true,
@@ -85,6 +89,7 @@ const ServiceManagement = () => {
   const [showQuickAddCat, setShowQuickAddCat] = useState(false);
   const [quickCatName, setQuickCatName] = useState('');
   const [quickCatIsProduct, setQuickCatIsProduct] = useState(false);
+  const [quickCatSkipProduction, setQuickCatSkipProduction] = useState(false);
   const [editingService, setEditingService] = useState<any>(null);
   const [formData, setFormData] = useState<ServiceFormData>(initialFormData);
   const [activeCategoryTab, setActiveCategoryTab] = useState<string>('ALL');
@@ -273,7 +278,11 @@ const ServiceManagement = () => {
         category_name: selectedCatName,
         service_category_group: selectedCatName,
         item_type: isProduct ? 'product' : 'service',
+        skip_production: Boolean(formData.skip_production),
+        count_ironing: formData.skip_production ? false : undefined,
+        ironing_group: formData.skip_production ? 'none' : undefined,
         package_weight_kg: detectedPackageKg,
+        duration_value: formData.skip_production ? 0 : formData.duration_value,
       };
 
       if (editingService) {
@@ -306,6 +315,7 @@ const ServiceManagement = () => {
       category: service.category,
       category_name: resolvedCat,
       item_type: service.item_type || 'service',
+      skip_production: isServiceInstant(service, allCategories),
       unit_price: service.unit_price || 0,
       kilo_price: service.kilo_price || 0,
       supports_unit: service.supports_unit,
@@ -336,19 +346,23 @@ const ServiceManagement = () => {
       const created = await createCategoryMutation.mutateAsync({
         name: cleaned,
         is_product: quickCatIsProduct,
+        skip_production: quickCatSkipProduction,
         existingCategories: allCategories,
       });
       const legacyEnum = mapCategoryNameToLegacyEnum(created.name, created.is_product);
+      const isInstantCat = Boolean(created.skip_production);
       setFormData((prev) => ({
         ...prev,
         category: legacyEnum,
         category_name: created.name,
         item_type: created.is_product ? 'product' : 'service',
-        duration_value: created.is_product ? 0 : prev.duration_value || 1,
-        supports_kilo: created.is_product ? false : prev.supports_kilo,
+        skip_production: isInstantCat,
+        duration_value: created.is_product || isInstantCat ? 0 : prev.duration_value || 1,
+        supports_kilo: created.is_product || isInstantCat ? false : prev.supports_kilo,
       }));
       setQuickCatName('');
       setQuickCatIsProduct(false);
+      setQuickCatSkipProduction(false);
       setShowQuickAddCat(false);
       toast({
         title: 'Kategori Ditambahkan',
@@ -385,11 +399,13 @@ const ServiceManagement = () => {
       category_name: defaultCat?.name || 'Kiloan',
       category: mapCategoryNameToLegacyEnum(defaultCat?.name || 'Kiloan', Boolean(defaultCat?.is_product)),
       item_type: defaultCat?.is_product ? 'product' : 'service',
+      skip_production: Boolean(defaultCat?.skip_production),
     });
     setEditingService(null);
     setShowQuickAddCat(false);
     setQuickCatName('');
     setQuickCatIsProduct(false);
+    setQuickCatSkipProduction(false);
     setShowCreateDialog(true);
   };
 
@@ -665,8 +681,11 @@ const ServiceManagement = () => {
                     </div>
                     <div className="truncate text-sm text-muted-foreground">
                       {resolveDynamicServiceCategoryName(service, allCategories)}
-                      {service.duration_value > 0 &&
-                        ` · ${service.duration_value} ${service.duration_unit === 'hours' ? 'jam' : 'hari'}`}
+                      {isServiceInstant(service, allCategories)
+                        ? ' · Instan (Langsung Selesai)'
+                        : service.duration_value > 0
+                          ? ` · ${service.duration_value} ${service.duration_unit === 'hours' ? 'jam' : 'hari'}`
+                          : ''}
                     </div>
                   </div>
                   <ChevronRight className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
@@ -680,9 +699,17 @@ const ServiceManagement = () => {
             <CardHeader className="pb-3">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="min-w-0 truncate text-lg">{service.name}</CardTitle>
-                <Badge className={cn('flex-shrink-0', getCategoryColor(service.category))}>
-                  {resolveDynamicServiceCategoryName(service, allCategories)}
-                </Badge>
+                <div className="flex items-center gap-1 flex-shrink-0">
+                  {isServiceInstant(service, allCategories) && (
+                    <Badge className="bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold">
+                      <Zap className="h-3 w-3 mr-0.5" />
+                      Instan
+                    </Badge>
+                  )}
+                  <Badge className={cn('flex-shrink-0', getCategoryColor(service.category))}>
+                    {resolveDynamicServiceCategoryName(service, allCategories)}
+                  </Badge>
+                </div>
               </div>
               {service.description && (
                 <p className="text-sm text-muted-foreground">{service.description}</p>
@@ -712,7 +739,11 @@ const ServiceManagement = () => {
               {/* Duration */}
               <div className="flex justify-between text-sm">
                 <span>Durasi:</span>
-                <span>{service.duration_value} {service.duration_unit === 'hours' ? 'jam' : 'hari'}</span>
+                <span>
+                  {isServiceInstant(service, allCategories)
+                    ? 'Langsung Selesai'
+                    : `${service.duration_value} ${service.duration_unit === 'hours' ? 'jam' : 'hari'}`}
+                </span>
               </div>
 
               {/* Actions */}
@@ -792,14 +823,16 @@ const ServiceManagement = () => {
                   onValueChange={(selectedName: string) => {
                     const cat = findCategoryByName(allCategories, selectedName);
                     const isProduct = Boolean(cat?.is_product);
+                    const isInstantCat = Boolean(cat?.skip_production);
                     const legacyEnum = mapCategoryNameToLegacyEnum(selectedName, isProduct);
                     setFormData({
                       ...formData,
                       category: legacyEnum,
                       category_name: selectedName,
                       item_type: isProduct ? 'product' : 'service',
-                      duration_value: isProduct ? 0 : formData.duration_value || 1,
-                      supports_kilo: isProduct ? false : formData.supports_kilo,
+                      skip_production: isInstantCat,
+                      duration_value: isProduct || isInstantCat ? 0 : formData.duration_value || 1,
+                      supports_kilo: isProduct || isInstantCat ? false : formData.supports_kilo,
                     });
                   }}
                 >
@@ -838,14 +871,23 @@ const ServiceManagement = () => {
                       placeholder="Nama kategori, misal: Karpet / Boneka"
                       className="h-9 bg-white text-xs"
                     />
-                    <div className="flex items-center justify-between gap-2">
-                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
-                        <Checkbox
-                          checked={quickCatIsProduct}
-                          onCheckedChange={(v) => setQuickCatIsProduct(Boolean(v))}
-                        />
-                        Barang Ritel (Sabun/Minuman)
-                      </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                          <Checkbox
+                            checked={quickCatIsProduct}
+                            onCheckedChange={(v) => setQuickCatIsProduct(Boolean(v))}
+                          />
+                          Barang Ritel
+                        </label>
+                        <label className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800 cursor-pointer">
+                          <Checkbox
+                            checked={quickCatSkipProduction}
+                            onCheckedChange={(v) => setQuickCatSkipProduction(Boolean(v))}
+                          />
+                          Transaksi Instan
+                        </label>
+                      </div>
                       <div className="flex gap-1.5">
                         <Button
                           type="button"
@@ -952,7 +994,42 @@ const ServiceManagement = () => {
               </div>
             </div>
 
+            {/* Owner-only Instant Transaction Toggle */}
+            {isOwnerOnly && (
+              <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/70 p-3.5 flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <Label
+                    htmlFor="service-skip-production"
+                    className="text-sm font-extrabold text-emerald-950 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Zap className="h-4 w-4 text-emerald-700" />
+                    Transaksi Instan (Langsung Selesai Tanpa Produksi &amp; Setrika)
+                  </Label>
+                  <p className="text-xs text-emerald-800">
+                    Jika aktif, pesanan layanan ini langsung berstatus Selesai saat Lunas, tanpa
+                    hitung potong baju, dan tidak masuk antrean Washer/Dryer maupun Kinerja Setrika.
+                  </p>
+                </div>
+                <Switch
+                  id="service-skip-production"
+                  checked={formData.skip_production}
+                  onCheckedChange={(checked) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      skip_production: Boolean(checked),
+                      duration_value: checked ? 0 : prev.duration_value || 1,
+                    }))
+                  }
+                />
+              </div>
+            )}
+
             {/* Duration */}
+            {formData.skip_production ? (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/40 px-3 py-2 text-xs font-semibold text-emerald-900">
+                Estimasi Durasi: <b>Langsung Selesai</b> (transaksi instan tidak memerlukan jatuh tempo H+1)
+              </div>
+            ) : (
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <Label htmlFor="duration_value">Durasi</Label>
@@ -980,6 +1057,7 @@ const ServiceManagement = () => {
                 </Select>
               </div>
             </div>
+            )}
 
             {/* Delete (mobile edit mode only - desktop keeps the per-card delete button) */}
             {isMobile && editingService && (

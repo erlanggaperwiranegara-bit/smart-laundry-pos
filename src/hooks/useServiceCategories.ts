@@ -49,6 +49,7 @@ export function useCreateServiceCategory() {
     mutationFn: async (params: {
       name: string;
       is_product?: boolean;
+      skip_production?: boolean;
       existingCategories: ServiceCategory88[];
     }): Promise<ServiceCategory88> => {
       const cleanedName = params.name.trim().replace(/\s+/g, ' ');
@@ -72,6 +73,7 @@ export function useCreateServiceCategory() {
         .insert({
           name: cleanedName,
           is_product: Boolean(params.is_product),
+          skip_production: Boolean(params.skip_production),
           sort_order: maxSort + 1,
           is_active: true,
           created_at: now,
@@ -106,6 +108,7 @@ export function useUpdateServiceCategory() {
       category: ServiceCategory88;
       nextName?: string;
       is_product?: boolean;
+      skip_production?: boolean;
       is_active?: boolean;
       sort_order?: number;
       existingCategories: ServiceCategory88[];
@@ -132,6 +135,7 @@ export function useUpdateServiceCategory() {
       }
 
       if (typeof params.is_product === 'boolean') patch.is_product = params.is_product;
+      if (typeof params.skip_production === 'boolean') patch.skip_production = params.skip_production;
       if (typeof params.is_active === 'boolean') patch.is_active = params.is_active;
       if (typeof params.sort_order === 'number') patch.sort_order = params.sort_order;
 
@@ -146,26 +150,39 @@ export function useUpdateServiceCategory() {
         throw new Error(error?.message || 'Gagal memperbarui kategori');
       }
 
-      // If renamed, cascade category_name & service_category_group across all services using the old name
-      if (renamedFrom && renamedTo) {
+      // If renamed or skip_production changed, cascade cleanly across services in this category
+      const skipProductionChanged =
+        typeof params.skip_production === 'boolean' &&
+        params.skip_production !== Boolean(params.category.skip_production);
+
+      if ((renamedFrom && renamedTo) || skipProductionChanged) {
         try {
           const { data: allServices } = await supabase
             .from('services')
             .select('id, store_id, name, category, category_name, service_category_group, item_type, supports_kilo');
 
-          const oldKey = normalizeCategoryKey(renamedFrom);
+          const matchKey = normalizeCategoryKey(renamedFrom || params.category.name);
           const toUpdate = (allServices || []).filter((svc: any) => {
             const resolved = resolveDynamicServiceCategoryName(svc, params.existingCategories);
-            return normalizeCategoryKey(resolved) === oldKey;
+            return normalizeCategoryKey(resolved) === matchKey;
           });
 
           for (const svc of toUpdate) {
+            const svcPatch: Record<string, unknown> = {};
+            if (renamedFrom && renamedTo) {
+              svcPatch.category_name = renamedTo;
+              svcPatch.service_category_group = renamedTo;
+            }
+            if (skipProductionChanged && typeof params.skip_production === 'boolean') {
+              svcPatch.skip_production = params.skip_production;
+              if (params.skip_production) {
+                svcPatch.count_ironing = false;
+                svcPatch.ironing_group = 'none';
+              }
+            }
             await supabase
               .from('services')
-              .update({
-                category_name: renamedTo,
-                service_category_group: renamedTo,
-              } as any)
+              .update(svcPatch as any)
               .eq('id', svc.id)
               .eq('store_id', svc.store_id);
           }

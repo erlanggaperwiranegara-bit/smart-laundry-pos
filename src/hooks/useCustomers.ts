@@ -4,6 +4,8 @@ import { useStore } from '@/contexts/StoreContext';
 import { useToast } from '@/hooks/use-toast';
 import { useOnlineStatus } from '@/hooks/useOnlineStatus';
 import { offlineDb } from '@/lib/offlineDb';
+import { validateCustomerPhonePOS } from '@/utils/instantOrder';
+import { normalizeIndonesianPhone } from '@/utils/excelImport';
 
 export interface Customer {
   id: string;
@@ -18,9 +20,15 @@ export interface Customer {
 
 const filterCachedCustomers = (customers: Customer[], query: string): Customer[] => {
   const q = query.toLowerCase();
-  return customers.filter(
-    (c) => c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q)
-  );
+  const qDigits = normalizeIndonesianPhone(query);
+  return customers.filter((c) => {
+    if (c.name.toLowerCase().includes(q) || c.phone.toLowerCase().includes(q)) return true;
+    if (qDigits && qDigits.length >= 4) {
+      const cDigits = normalizeIndonesianPhone(c.phone);
+      return cDigits.includes(qDigits);
+    }
+    return false;
+  });
 };
 
 export const useCustomers = () => {
@@ -72,11 +80,20 @@ export const useCustomers = () => {
         return;
       }
 
+      const normalizedQueryPhone = normalizeIndonesianPhone(query);
+      const orClauses = [`name.ilike.%${query}%`, `phone.ilike.%${query}%`];
+      if (normalizedQueryPhone && normalizedQueryPhone !== query.trim()) {
+        orClauses.push(`phone.ilike.%${normalizedQueryPhone}%`);
+        if (normalizedQueryPhone.startsWith('0')) {
+          orClauses.push(`phone.ilike.%62${normalizedQueryPhone.slice(1)}%`);
+        }
+      }
+
       const { data, error } = await supabase
         .from('customers')
         .select('*')
         .eq('store_id', currentStore.store_id)
-        .or(`name.ilike.%${query}%,phone.ilike.%${query}%`)
+        .or(orClauses.join(','))
         .order('created_at', { ascending: false });
 
       if (error) throw error;
@@ -118,11 +135,42 @@ export const useCustomers = () => {
 
     setLoading(true);
     try {
+      const cleanedName = String(customerData.name || '').trim();
+      if (!cleanedName) {
+        throw new Error('Nama pelanggan wajib diisi.');
+      }
+
+      const phoneCheck = validateCustomerPhonePOS(customerData.phone || '');
+      if (!phoneCheck.valid) {
+        throw new Error(phoneCheck.error || 'No. WhatsApp tidak valid.');
+      }
+
+      // Check existing customer with same normalized phone in this branch to avoid duplicates
+      const candidatePhones = Array.from(
+        new Set([phoneCheck.normalized, phoneCheck.waDigits, `+${phoneCheck.waDigits}`])
+      );
+      const { data: existingList } = await supabase
+        .from('customers')
+        .select('*')
+        .eq('store_id', currentStore.store_id)
+        .in('phone', candidatePhones)
+        .limit(1);
+
+      if (existingList && existingList.length > 0) {
+        toast({
+          title: 'Pelanggan Sudah Terdaftar',
+          description: `Data pelanggan ${existingList[0].name} (${existingList[0].phone}) langsung digunakan agar tidak duplikat.`,
+        });
+        return existingList[0];
+      }
+
       const { data, error } = await supabase
         .from('customers')
         .insert([{
           ...customerData,
-          store_id: currentStore.store_id
+          name: cleanedName,
+          phone: phoneCheck.normalized,
+          store_id: currentStore.store_id,
         }])
         .select()
         .single();
@@ -130,8 +178,8 @@ export const useCustomers = () => {
       if (error) throw error;
       
       toast({
-        title: "Success",
-        description: "Customer added successfully",
+        title: "Berhasil",
+        description: "Pelanggan berhasil ditambahkan",
       });
       
       return data;

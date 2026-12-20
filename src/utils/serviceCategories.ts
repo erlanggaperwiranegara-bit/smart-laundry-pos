@@ -10,8 +10,8 @@ export const DEFAULT_SERVICE_CATEGORIES_88: ServiceCategory88[] = [
   { id: 'cat-07-hordeng', name: 'Hordeng', is_product: false, sort_order: 7, is_active: true },
   { id: 'cat-08-sepatu', name: 'Sepatu', is_product: false, sort_order: 8, is_active: true },
   { id: 'cat-09-tas', name: 'Tas', is_product: false, sort_order: 9, is_active: true },
-  { id: 'cat-10-self-service', name: 'Self Service', is_product: false, sort_order: 10, is_active: true },
-  { id: 'cat-11-minuman', name: 'Minuman', is_product: true, sort_order: 11, is_active: true },
+  { id: 'cat-10-self-service', name: 'Self Service', is_product: false, skip_production: true, sort_order: 10, is_active: true },
+  { id: 'cat-11-minuman', name: 'Minuman', is_product: true, skip_production: true, sort_order: 11, is_active: true },
 ];
 
 export function normalizeCategoryKey(name?: string | null): string {

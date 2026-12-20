@@ -270,6 +270,7 @@ export interface ServiceCategory88 {
   id: string;
   name: string;
   is_product: boolean;
+  skip_production?: boolean;
   sort_order: number;
   is_active: boolean;
   created_at?: string;
@@ -296,6 +297,7 @@ export interface OrderItem88 {
   count_ironing?: boolean | null;
   ironing_group?: IroningGroup88 | null;
   package_weight_kg?: number | null;
+  skip_production?: boolean | null;
 }
 
 export interface LaundryOrder88 {
@@ -354,8 +356,10 @@ export interface LaundryOrder88 {
   cancelled_at?: string | null;
   cancelled_by_name?: string | null;
   cancel_reason?: string | null;
+  is_instant_order?: boolean | null;
+  completed_at?: string | null;
   order_date?: string;
-  estimated_completion?: string;
+  estimated_completion?: string | null;
   created_at: string;
   updated_at?: string;
   order_items: OrderItem88[];
@@ -724,6 +728,24 @@ export function buildOrderCreatedWAMessage(order: LaundryOrder88, storeName: str
         ? `Status Bayar: DP ${formatRp(order.payment_amount || 0)} (${formatPaymentMethodLabel(order.payment_method)})\nSisa Tagihan: *${formatRp(remaining)}*`
         : `Status Bayar: Belum Bayar (Bayar Nanti)\nSisa Tagihan: *${formatRp(remaining)}*`;
 
+  if (order.is_instant_order) {
+    return (
+      `*NOTA DIGITAL - ${storeName.toUpperCase()}*\n` +
+      `Kode Order: *${code}*\n` +
+      `Jenis: Transaksi Instan (Self Service / Ritel)\n` +
+      `Pelanggan: ${order.customer_name} • ${last4}\n` +
+      `────────────────────\n` +
+      `${itemsLines}\n` +
+      `────────────────────\n` +
+      `Subtotal: ${formatRp(order.subtotal)}\n` +
+      discountLine +
+      `*Total Akhir: ${formatRp(order.total_amount)}*\n` +
+      `${paymentLine}\n` +
+      `Status: *SELESAI*\n\n` +
+      `Terima kasih telah berkunjung di Laundry Pro 88!`
+    );
+  }
+
   return (
     `*NOTA DIGITAL - ${storeName.toUpperCase()}*\n` +
     `Kode Order: *${code}*\n` +
@@ -1061,12 +1083,20 @@ export function generateThermalPrintBundleHtml(
     ${cashierName ? `<div class="small">Kasir: <b>${escapeHtml(cashierName)}</b></div>` : ''}
     <div class="small">Pelanggan: <b>${escapeHtml(order.customer_name)} • ${last4}</b></div>
     <div class="small">No. HP: ${escapeHtml(order.customer_phone || '-')}</div>
-    <div class="small">Est. Selesai: <b>${formatDateTimeID(order.estimated_completion)}</b></div>
+    ${
+      order.is_instant_order
+        ? `<div class="small">Status: <b>SELESAI (Transaksi Instan)</b></div>`
+        : `<div class="small">Est. Selesai: <b>${formatDateTimeID(order.estimated_completion)}</b></div>`
+    }
     <div class="divider"></div>
     ${itemsHtml}
-    <div class="divider"></div>
+    ${
+      order.is_instant_order
+        ? ''
+        : `<div class="divider"></div>
     <div class="small">Parfum: <b>${escapeHtml(order.perfume || 'Standar')}</b></div>
-    ${order.initial_condition_notes ? `<div class="small">Kondisi Awal: ${escapeHtml(order.initial_condition_notes)}</div>` : ''}
+    ${order.initial_condition_notes ? `<div class="small">Kondisi Awal: ${escapeHtml(order.initial_condition_notes)}</div>` : ''}`
+    }
     <div class="divider"></div>
     <div class="row"><span>Subtotal</span><span>${formatRp(order.subtotal)}</span></div>
     ${

@@ -20,6 +20,7 @@ export interface ServiceData {
   count_ironing?: boolean | null;
   ironing_group?: IroningGroup88 | null;
   package_weight_kg?: number | null;
+  skip_production?: boolean | null;
   unit_price?: number;
   kilo_price?: number;
   supports_unit: boolean;
@@ -42,6 +43,7 @@ export interface ServiceFormData {
   package_weight_kg?: number | null;
   count_ironing?: boolean | null;
   ironing_group?: IroningGroup88 | null;
+  skip_production?: boolean | null;
   unit_price?: number;
   kilo_price?: number;
   supports_unit: boolean;

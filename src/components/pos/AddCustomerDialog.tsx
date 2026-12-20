@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label';
 import { useCustomers, type Customer } from '@/hooks/useCustomers';
 import { useToast } from '@/hooks/use-toast';
 import { useIsMobile } from '@/hooks/use-mobile';
+import { validateCustomerPhonePOS } from '@/utils/instantOrder';
 import { cn } from '@/lib/utils';
 
 interface AddCustomerDialogProps {
@@ -30,16 +31,30 @@ export const AddCustomerDialog = ({ onCustomerAdded, trigger }: AddCustomerDialo
     email: '',
     address: '',
   });
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const { addCustomer, loading } = useCustomers();
   const { toast } = useToast();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    
-    if (!formData.name.trim() || !formData.phone.trim() || !formData.address.trim()) {
+    setPhoneError(null);
+
+    if (!formData.name.trim()) {
       toast({
         title: "Data Belum Lengkap",
-        description: "Nama, No. WhatsApp, dan Alamat wajib diisi",
+        description: "Nama pelanggan wajib diisi",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const phoneValidation = validateCustomerPhonePOS(formData.phone);
+    if (!phoneValidation.valid) {
+      const msg = phoneValidation.error || "No. WhatsApp tidak valid";
+      setPhoneError(msg);
+      toast({
+        title: "No. WhatsApp Tidak Valid",
+        description: msg,
         variant: "destructive",
       });
       return;
@@ -48,25 +63,26 @@ export const AddCustomerDialog = ({ onCustomerAdded, trigger }: AddCustomerDialo
     try {
       const customer = await addCustomer({
         name: formData.name.trim(),
-        phone: formData.phone.trim(),
+        phone: phoneValidation.normalized,
         email: formData.email.trim() || undefined,
-        address: formData.address.trim(),
+        address: formData.address.trim() || undefined,
       });
-      
+
+      if (!customer) return;
+
       setFormData({ name: '', phone: '', email: '', address: '' });
+      setPhoneError(null);
       setOpen(false);
       onCustomerAdded?.(customer);
-      
-      toast({
-        title: "Success",
-        description: "Customer added successfully!",
-      });
     } catch (error) {
       // Error is handled in the hook
     }
   };
 
   const handleInputChange = (field: string, value: string) => {
+    if (field === 'phone' && phoneError) {
+      setPhoneError(null);
+    }
     setFormData(prev => ({ ...prev, [field]: value }));
   };
 
@@ -112,18 +128,24 @@ export const AddCustomerDialog = ({ onCustomerAdded, trigger }: AddCustomerDialo
               onChange={(e) => handleInputChange('phone', e.target.value)}
               placeholder="Contoh: 081234567890"
               required
-              className="h-11 text-base"
+              className={cn('h-11 text-base', phoneError && 'border-rose-500 focus-visible:ring-rose-500')}
               autoComplete="tel"
             />
+            {phoneError ? (
+              <p className="text-xs font-semibold text-rose-600">{phoneError}</p>
+            ) : (
+              <p className="text-[11px] text-muted-foreground">
+                Minimal 10 digit nomor aktif (08... / 628...). Tidak boleh &ldquo;-&rdquo; atau angka kembar.
+              </p>
+            )}
           </div>
           <div className="space-y-2">
-            <Label htmlFor="address" className="text-sm font-medium">Alamat Lengkap *</Label>
+            <Label htmlFor="address" className="text-sm font-medium">Alamat (Opsional untuk Self Service / Minuman)</Label>
             <Input
               id="address"
               value={formData.address}
               onChange={(e) => handleInputChange('address', e.target.value)}
               placeholder="Alamat lengkap pelanggan"
-              required
               className="h-11 text-base"
               autoComplete="address-line1"
             />

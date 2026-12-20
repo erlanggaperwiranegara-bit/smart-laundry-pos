@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   CalendarClock,
   CheckCircle2,
+  Zap,
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -48,6 +49,11 @@ import {
   type PaymentMethod88,
 } from '@/types/laundryPro88';
 import { parsePackageWeightKgFromName } from '@/utils/ironingProductivity';
+import {
+  classifyCartInstantMode,
+  isServiceInstant,
+  validateCustomerPhonePOS,
+} from '@/utils/instantOrder';
 import {
   normalizeCategoryKey,
   resolveDynamicServiceCategoryName,
@@ -131,6 +137,26 @@ export const LaundryPro88POS: React.FC = () => {
   const selectedPayOption = activePaymentMethods.find((m) => m.id === paymentMethod);
   const isCashPayment = Boolean(selectedPayOption?.is_cash || paymentMethod === 'cash');
 
+  // Dynamic Instant Transaction classification (no hardcoded service names)
+  const cartInstantMode = useMemo(
+    () =>
+      classifyCartInstantMode(
+        cart.map((l) => l.service),
+        allCategories
+      ),
+    [cart, allCategories]
+  );
+  const isPureInstantCart = cartInstantMode === 'pure_instant';
+  const isMixedCart = cartInstantMode === 'mixed';
+
+  // Pure instant cart always defaults directly to Lunas (completed)
+  useEffect(() => {
+    if (isPureInstantCart && paymentStatus !== 'completed') {
+      setPaymentStatus('completed');
+      setDpAmountInput('');
+    }
+  }, [isPureInstantCart, paymentStatus]);
+
   // Submission & output dialog
   const [submitting, setSubmitting] = useState(false);
   const [createdOrder, setCreatedOrder] = useState<LaundryOrder88 | null>(null);
@@ -193,8 +219,10 @@ export const LaundryPro88POS: React.FC = () => {
 
   const recomputeEstimatedFromCart = (nextCart: CartLine[]) => {
     if (nextCart.length === 0) return;
+    const laundryLines = nextCart.filter((l) => !isServiceInstant(l.service, allCategories));
+    if (laundryLines.length === 0) return;
     let maxHours = 6;
-    for (const line of nextCart) {
+    for (const line of laundryLines) {
       const hours =
         line.service.duration_unit === 'days'
           ? line.service.duration_value * 24
@@ -317,12 +345,23 @@ export const LaundryPro88POS: React.FC = () => {
       toast.error('Cabang belum dipilih');
       return;
     }
-    if (!selectedCustomer) {
-      toast.error('Pilih pelanggan lama atau tambahkan pelanggan baru terlebih dahulu');
+    if (!selectedCustomer || !selectedCustomer.name?.trim()) {
+      toast.error('Nama dan No. WhatsApp pelanggan wajib diisi untuk semua transaksi');
+      return;
+    }
+    const phoneCheck = validateCustomerPhonePOS(selectedCustomer.phone || '');
+    if (!phoneCheck.valid) {
+      toast.error(
+        `No. WhatsApp pelanggan "${selectedCustomer.name}" tidak valid: ${phoneCheck.error}`
+      );
       return;
     }
     if (cart.length === 0) {
-      toast.error('Pilih minimal satu layanan laundry');
+      toast.error('Pilih minimal satu layanan atau produk');
+      return;
+    }
+    if (isPureInstantCart && paymentStatus !== 'completed') {
+      toast.error('Transaksi Instan (Self Service / Minuman) wajib dibayar Lunas');
       return;
     }
     if (paymentStatus === 'down_payment' && (dpAmount <= 0 || dpAmount >= totalAmount)) {
@@ -337,15 +376,17 @@ export const LaundryPro88POS: React.FC = () => {
     setSubmitting(true);
     try {
       const storeId = currentStore.store_id;
-      const estimatedIso = new Date(estimatedCompletion).toISOString();
+      const nowIso = new Date().toISOString();
+      const estimatedIso = isPureInstantCart ? null : new Date(estimatedCompletion).toISOString();
+      const instantPaidComplete = isPureInstantCart && paymentStatus === 'completed';
 
       const { data: insertedOrder, error: orderError } = await supabase
         .from('orders')
         .insert({
           store_id: storeId,
           customer_id: selectedCustomer.id,
-          customer_name: selectedCustomer.name,
-          customer_phone: selectedCustomer.phone,
+          customer_name: selectedCustomer.name.trim(),
+          customer_phone: phoneCheck.normalized,
           customer_address: selectedCustomer.address || null,
           subtotal,
           tax_amount: 0,
@@ -354,14 +395,16 @@ export const LaundryPro88POS: React.FC = () => {
           discount_amount: discountAmount,
           points_redeemed: 0,
           total_amount: totalAmount,
-          execution_status: 'in_queue',
+          execution_status: instantPaidComplete ? 'completed' : 'in_queue',
+          is_instant_order: isPureInstantCart,
+          completed_at: instantPaidComplete ? nowIso : null,
           payment_status: paymentStatus,
           payment_method: paymentStatus === 'pending' ? null : paymentMethod,
           payment_amount: amountDueNow,
           cash_received:
             paymentStatus !== 'pending' && isCashPayment ? cashReceivedNum : null,
-          perfume,
-          initial_condition_notes: combinedConditionNotes || null,
+          perfume: isPureInstantCart ? null : perfume,
+          initial_condition_notes: isPureInstantCart ? null : combinedConditionNotes || null,
           washer_pcs: null,
           dryer_pcs: null,
           ironing_pcs: null,
@@ -371,7 +414,7 @@ export const LaundryPro88POS: React.FC = () => {
           rack_location: null,
           rack_stored_at: null,
           revision_request: null,
-          order_date: new Date().toISOString(),
+          order_date: nowIso,
           estimated_completion: estimatedIso,
         })
         .select()
@@ -386,6 +429,7 @@ export const LaundryPro88POS: React.FC = () => {
           line.mode === 'kilo'
             ? Number(line.service.kilo_price || line.service.unit_price || 0)
             : Number(line.service.unit_price || line.service.kilo_price || 0);
+        const lineIsInstant = isServiceInstant(line.service, allCategories);
         return {
           order_id: insertedOrder.id,
           store_id: storeId,
@@ -401,11 +445,12 @@ export const LaundryPro88POS: React.FC = () => {
             line.service.category_name ||
             line.service.service_category_group ||
             resolveDynamicServiceCategoryName(line.service, allCategories),
-          count_ironing: line.service.count_ironing ?? null,
-          ironing_group: line.service.ironing_group ?? null,
+          skip_production: lineIsInstant,
+          count_ironing: lineIsInstant ? false : (line.service.count_ironing ?? null),
+          ironing_group: lineIsInstant ? 'none' : (line.service.ironing_group ?? null),
           package_weight_kg:
             line.service.package_weight_kg ?? parsePackageWeightKgFromName(line.service.name),
-          estimated_completion: estimatedIso,
+          estimated_completion: isPureInstantCart || lineIsInstant ? undefined : estimatedIso || undefined,
         };
       });
 
@@ -437,9 +482,11 @@ export const LaundryPro88POS: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['activation'] });
       queryClient.invalidateQueries({ queryKey: ['revenue-summary'] });
       toast.success(
-        paymentStatus !== 'pending' && amountDueNow > 0
-          ? `Pesanan ${completeOrder.order_code || ''} disimpan! Pendapatan Hari Ini bertambah ${formatRp(amountDueNow)}.`
-          : `Pesanan ${completeOrder.order_code || ''} disimpan (Belum Bayar / Piutang).`
+        instantPaidComplete
+          ? `Transaksi Instan ${completeOrder.order_code || ''} langsung SELESAI! Pendapatan Hari Ini bertambah ${formatRp(amountDueNow)}.`
+          : paymentStatus !== 'pending' && amountDueNow > 0
+            ? `Pesanan ${completeOrder.order_code || ''} disimpan! Pendapatan Hari Ini bertambah ${formatRp(amountDueNow)}.`
+            : `Pesanan ${completeOrder.order_code || ''} disimpan (Belum Bayar / Piutang).`
       );
     } catch (err) {
       console.error('Error creating order:', err);
@@ -564,7 +611,7 @@ export const LaundryPro88POS: React.FC = () => {
               </div>
             ) : (
               <p className="text-xs text-slate-500">
-                Tips: Ada 2 pelanggan bernama kembar <b>Dewi Lestari</b> di cabang Pekayon — bedakan lewat <b>4 digit akhir No. HP</b>!
+                Wajib pilih pelanggan lama atau tambahkan pelanggan baru (<b>Nama &amp; No. WA valid</b>) untuk semua transaksi, termasuk <b>Self Service</b> &amp; <b>Minuman</b>.
               </p>
             )}
           </CardContent>
@@ -642,26 +689,47 @@ export const LaundryPro88POS: React.FC = () => {
                   {filteredPosServices.map((svc) => {
                     const isKilo = svc.supports_kilo;
                     const price = isKilo ? svc.kilo_price || svc.unit_price || 0 : svc.unit_price || 0;
+                    const instantSvc = isServiceInstant(svc, allCategories);
                     return (
                       <button
                         key={svc.id}
                         type="button"
                         onClick={() => addServiceToCart(svc)}
-                        className="rounded-xl border bg-white p-3 text-left hover:border-blue-500 hover:bg-blue-50/40 transition-all flex items-start justify-between gap-2"
+                        className={`rounded-xl border bg-white p-3 text-left transition-all flex items-start justify-between gap-2 ${
+                          instantSvc
+                            ? 'hover:border-emerald-500 hover:bg-emerald-50/40'
+                            : 'hover:border-blue-500 hover:bg-blue-50/40'
+                        }`}
                       >
                         <div className="min-w-0">
-                          <p className="font-semibold text-sm text-slate-900">{svc.name}</p>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-semibold text-sm text-slate-900">{svc.name}</p>
+                            {instantSvc && (
+                              <Badge className="bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] px-1.5 py-0 font-bold">
+                                <Zap className="h-2.5 w-2.5 mr-0.5" />
+                                Instan
+                              </Badge>
+                            )}
+                          </div>
                           <p className="text-xs text-slate-500 line-clamp-1">{svc.description}</p>
                           <div className="mt-1.5 flex items-center gap-1.5">
                             <Badge variant="secondary" className="text-[11px]">
                               {formatRp(price)}/{isKilo ? 'kg' : 'pcs'}
                             </Badge>
                             <span className="text-[11px] text-slate-500">
-                              • {svc.duration_value} {svc.duration_unit === 'days' ? 'hari' : 'jam'}
+                              {instantSvc
+                                ? '• Langsung Selesai'
+                                : `• ${svc.duration_value} ${svc.duration_unit === 'days' ? 'hari' : 'jam'}`}
                             </span>
                           </div>
                         </div>
-                        <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg bg-blue-100 text-blue-700">
+                        <span
+                          className={`flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg ${
+                            instantSvc
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-blue-100 text-blue-700'
+                          }`}
+                        >
                           <Plus className="h-4 w-4" />
                         </span>
                       </button>
@@ -671,72 +739,95 @@ export const LaundryPro88POS: React.FC = () => {
               )}
             </div>
 
-            {/* Perfume Selection */}
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5 text-purple-600" />
-                Pilih Parfum
-              </Label>
-              <div className="flex flex-wrap gap-2">
-                {dynamicPerfumes.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPerfume(p)}
-                    className={`rounded-full px-3 py-1.5 text-xs font-semibold border transition-all ${
-                      perfume === p
-                        ? 'bg-purple-600 text-white border-purple-700'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
+            {isPureInstantCart ? (
+              <div className="rounded-xl border-2 border-emerald-300 bg-emerald-50/80 p-4 space-y-1.5">
+                <div className="flex items-center gap-2 text-emerald-950 font-extrabold text-sm">
+                  <Zap className="h-4 w-4 text-emerald-700" />
+                  Jalur Transaksi Instan — Langsung Selesai
+                </div>
+                <p className="text-xs text-emerald-900">
+                  Estimasi Selesai: <b>Langsung Selesai</b> (tanpa jatuh tempo H+1, tanpa input
+                  jumlah potong pakaian, dan tidak masuk antrean Washer/Dryer maupun Setrika).
+                </p>
               </div>
-            </div>
+            ) : (
+              <>
+                {isMixedCart && (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 text-xs text-blue-900">
+                    <b>Keranjang Campuran (Laundry + Instan):</b> Alur produksi &amp; hitung potong
+                    tetap berjalan normal untuk item laundry, sedangkan item <b>Self Service / Minuman</b>{' '}
+                    otomatis dikecualikan dari Rekap Kinerja Setrika.
+                  </div>
+                )}
 
-            {/* Estimated Completion */}
-            <div className="space-y-1.5">
-              <Label htmlFor="est-completion" className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
-                <CalendarClock className="h-3.5 w-3.5 text-blue-600" />
-                Estimasi Selesai
-              </Label>
-              <Input
-                id="est-completion"
-                type="datetime-local"
-                value={estimatedCompletion}
-                onChange={(e) => setEstimatedCompletion(e.target.value)}
-                className="max-w-xs"
-              />
-            </div>
+                {/* Perfume Selection */}
+                <div className="space-y-2">
+                  <Label className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-purple-600" />
+                    Pilih Parfum
+                  </Label>
+                  <div className="flex flex-wrap gap-2">
+                    {dynamicPerfumes.map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setPerfume(p)}
+                        className={`rounded-full px-3 py-1.5 text-xs font-semibold border transition-all ${
+                          perfume === p
+                            ? 'bg-purple-600 text-white border-purple-700'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
-            {/* Initial Condition Notes */}
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
-                <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                Catatan Kondisi Awal (Noda / Luntur / Robek)
-              </Label>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {dynamicConditions.map((preset) => (
-                  <label
-                    key={preset}
-                    className="flex items-center gap-2 rounded-lg border bg-slate-50/70 px-3 py-2 text-xs font-medium cursor-pointer hover:bg-slate-100"
-                  >
-                    <Checkbox
-                      checked={conditionFlags.includes(preset)}
-                      onCheckedChange={() => toggleConditionFlag(preset)}
-                    />
-                    <span>{preset}</span>
-                  </label>
-                ))}
-              </div>
-              <Textarea
-                value={customConditionNote}
-                onChange={(e) => setCustomConditionNote(e.target.value)}
-                placeholder="Tambahkan catatan khusus (contoh: noda tinta di saku kemeja biru, resleting jaket agak macet)..."
-                rows={2}
-              />
-            </div>
+                {/* Estimated Completion */}
+                <div className="space-y-1.5">
+                  <Label htmlFor="est-completion" className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+                    <CalendarClock className="h-3.5 w-3.5 text-blue-600" />
+                    Estimasi Selesai
+                  </Label>
+                  <Input
+                    id="est-completion"
+                    type="datetime-local"
+                    value={estimatedCompletion}
+                    onChange={(e) => setEstimatedCompletion(e.target.value)}
+                    className="max-w-xs"
+                  />
+                </div>
+
+                {/* Initial Condition Notes */}
+                <div className="space-y-2">
+                  <Label className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
+                    Catatan Kondisi Awal (Noda / Luntur / Robek)
+                  </Label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {dynamicConditions.map((preset) => (
+                      <label
+                        key={preset}
+                        className="flex items-center gap-2 rounded-lg border bg-slate-50/70 px-3 py-2 text-xs font-medium cursor-pointer hover:bg-slate-100"
+                      >
+                        <Checkbox
+                          checked={conditionFlags.includes(preset)}
+                          onCheckedChange={() => toggleConditionFlag(preset)}
+                        />
+                        <span>{preset}</span>
+                      </label>
+                    ))}
+                  </div>
+                  <Textarea
+                    value={customConditionNote}
+                    onChange={(e) => setCustomConditionNote(e.target.value)}
+                    placeholder="Tambahkan catatan khusus (contoh: noda tinta di saku kemeja biru, resleting jaket agak macet)..."
+                    rows={2}
+                  />
+                </div>
+              </>
+            )}
           </CardContent>
         </Card>
       </div>
@@ -915,29 +1006,39 @@ export const LaundryPro88POS: React.FC = () => {
               <Label className="text-xs font-bold uppercase tracking-wide text-slate-600">
                 Status Pembayaran
               </Label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {[
-                  { id: 'completed', label: 'Bayar di Awal (Lunas)' },
-                  { id: 'down_payment', label: 'DP (Uang Muka)' },
-                  { id: 'pending', label: 'Belum Bayar (Nanti)' },
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      setPaymentStatus(opt.id as typeof paymentStatus);
-                      setCashReceivedInput('');
-                    }}
-                    className={`rounded-lg border px-2 py-2 text-xs font-semibold text-center transition-all ${
-                      paymentStatus === opt.id
-                        ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+              {isPureInstantCart ? (
+                <div className="rounded-xl border-2 border-emerald-400 bg-emerald-50 px-3 py-2.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                    <Zap className="h-4 w-4 text-emerald-700" />
+                    Bayar Lunas — Langsung Selesai
+                  </span>
+                  <Badge className="bg-emerald-600 text-white text-[11px] font-bold">LUNAS</Badge>
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'completed', label: 'Bayar di Awal (Lunas)' },
+                    { id: 'down_payment', label: 'DP (Uang Muka)' },
+                    { id: 'pending', label: 'Belum Bayar (Nanti)' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setPaymentStatus(opt.id as typeof paymentStatus);
+                        setCashReceivedInput('');
+                      }}
+                      className={`rounded-lg border px-2 py-2 text-xs font-semibold text-center transition-all ${
+                        paymentStatus === opt.id
+                          ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* DP Nominal Input */}
@@ -1065,13 +1166,19 @@ export const LaundryPro88POS: React.FC = () => {
               size="lg"
               disabled={submitting || !selectedCustomer || cart.length === 0 || isCashShort}
               onClick={handleSubmitOrder}
-              className="w-full h-14 text-base font-extrabold bg-blue-600 hover:bg-blue-700 rounded-xl shadow-md"
+              className={`w-full h-14 text-base font-extrabold rounded-xl shadow-md ${
+                isPureInstantCart
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : 'bg-blue-600 hover:bg-blue-700'
+              }`}
             >
               {submitting
                 ? 'Menyimpan Pesanan...'
-                : paymentStatus === 'pending'
-                  ? `Konfirmasi Pesanan (Belum Bayar) • ${formatRp(totalAmount)}`
-                  : `Konfirmasi / Selesai Bayar • ${formatRp(amountDueNow)}`}
+                : isPureInstantCart
+                  ? `Bayar Lunas & Selesai Instan • ${formatRp(amountDueNow)}`
+                  : paymentStatus === 'pending'
+                    ? `Konfirmasi Pesanan (Belum Bayar) • ${formatRp(totalAmount)}`
+                    : `Konfirmasi / Selesai Bayar • ${formatRp(amountDueNow)}`}
             </Button>
           </CardContent>
         </Card>
@@ -1093,7 +1200,11 @@ export const LaundryPro88POS: React.FC = () => {
           address: currentStore.store_address,
           phone: currentStore.store_phone,
         }}
-        title="Pesanan & Pembayaran Berhasil!"
+        title={
+          createdOrder?.is_instant_order
+            ? 'Transaksi Instan Selesai!'
+            : 'Pesanan & Pembayaran Berhasil!'
+        }
         onNewOrder={resetForm}
         onReturnHome={() => {
           resetForm();

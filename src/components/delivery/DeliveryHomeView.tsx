@@ -83,7 +83,10 @@ export const DeliveryHomeView: React.FC = () => {
   const deliveredToday = useMemo(
     () =>
       orders.filter(
-        (o) => o.execution_status === 'completed' && isSameLocalDay(o.updated_at || o.created_at)
+        (o) =>
+          o.execution_status === 'completed' &&
+          !o.is_instant_order &&
+          isSameLocalDay(o.updated_at || o.created_at)
       ),
     [orders]
   );

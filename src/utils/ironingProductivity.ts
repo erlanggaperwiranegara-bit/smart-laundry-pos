@@ -135,8 +135,10 @@ export function isExcludedFromIroning(
     service_category_group?: ServiceCategoryGroup88 | string | null;
     count_ironing?: boolean | null;
     ironing_group?: IroningGroup88 | string | null;
+    skip_production?: boolean | null;
   }
 ): boolean {
+  if (item.skip_production === true) return true;
   if (item.count_ironing === false) return true;
   const explicitGroup = parseIroningGroupLabel(item.ironing_group ?? undefined);
   if (explicitGroup === 'none') return true;
@@ -164,7 +166,7 @@ export function isExcludedFromIroning(
   // Retail / Self-service / Delivery keywords
   if (
     ['detergent', 'perfume', 'softener', 'other_goods', 'folding'].includes(catLower) ||
-    /\b(cuci\s*lipat|lipat\s*saja|tanpa\s*setrika|self[\s-]*service|kartu\s*cuci|kartu\s*pengering|delivery|pickup|antar|jemput|sabun|plastik|pewangi|minuman|deterjen|ritel)\b/.test(
+    /\b(cuci\s*lipat|lipat\s*saja|tanpa\s*setrika|self[\s-]*service|kartu\s*cuci|kartu\s*pengering|koin|delivery|pickup|antar|jemput|sabun|plastik|pewangi|minuman|deterjen|ritel)\b/.test(
       nameLower
     )
   ) {

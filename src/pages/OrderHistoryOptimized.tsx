@@ -18,6 +18,7 @@ import {
   Unlock,
   UserCheck,
   Waves,
+  Zap,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -716,6 +717,12 @@ export const OrderHistory = () => {
                         <Badge variant="outline" className={`font-bold ${statusMeta.colorClass}`}>
                           {statusMeta.label}
                         </Badge>
+                        {order.is_instant_order && (
+                          <Badge className="bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold gap-1">
+                            <Zap className="h-3 w-3" />
+                            Self Service / Instan
+                          </Badge>
+                        )}
                         <Badge
                           variant={remaining > 0 ? 'destructive' : 'secondary'}
                           className="font-semibold"
@@ -726,11 +733,18 @@ export const OrderHistory = () => {
                             : ''}
                           {remaining > 0 ? ` (Sisa ${formatRp(remaining)})` : ''}
                         </Badge>
-                        <span className={`inline-flex items-center gap-1 ${isOverdue ? 'text-red-600 font-bold' : ''}`}>
-                          <Clock className="h-3.5 w-3.5" />
-                          Est: {formatDateTimeID(order.estimated_completion)}
-                          {isOverdue && ' (OVERDUE!)'}
-                        </span>
+                        {order.is_instant_order ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                            <Clock className="h-3.5 w-3.5" />
+                            Selesai: {formatDateTimeID(order.completed_at || order.order_date || order.created_at)}
+                          </span>
+                        ) : (
+                          <span className={`inline-flex items-center gap-1 ${isOverdue ? 'text-red-600 font-bold' : ''}`}>
+                            <Clock className="h-3.5 w-3.5" />
+                            Est: {formatDateTimeID(order.estimated_completion)}
+                            {isOverdue && ' (OVERDUE!)'}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -746,7 +760,7 @@ export const OrderHistory = () => {
                         onClick={() => setOutputOrder(order)}
                       >
                         <Printer className="h-3.5 w-3.5 mr-1" />
-                        WA / Thermal / Stiker
+                        {order.is_instant_order ? 'Struk / Nota WA' : 'WA / Thermal / Stiker'}
                       </Button>
                     </div>
                   </div>
@@ -775,39 +789,41 @@ export const OrderHistory = () => {
                     )}
                   </div>
 
-                  {/* 3-Stage Piece-Count Tracker */}
-                  <div className="grid grid-cols-3 gap-2 text-xs">
-                    <div className="rounded-lg border bg-white px-2.5 py-1.5 flex items-center justify-between">
-                      <span className="text-slate-500 font-medium">1. Washer</span>
-                      <span className="font-bold text-slate-900">
-                        {order.washer_pcs != null ? `${order.washer_pcs} pcs` : '-'}
-                      </span>
+                  {/* 3-Stage Piece-Count Tracker (Hidden for Instant / Self Service orders) */}
+                  {!order.is_instant_order && (
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      <div className="rounded-lg border bg-white px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-slate-500 font-medium">1. Washer</span>
+                        <span className="font-bold text-slate-900">
+                          {order.washer_pcs != null ? `${order.washer_pcs} pcs` : '-'}
+                        </span>
+                      </div>
+                      <div
+                        className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between ${
+                          order.mismatch_stage === 'dryer'
+                            ? 'bg-red-100 border-red-400 text-red-900'
+                            : 'bg-white'
+                        }`}
+                      >
+                        <span className="font-medium opacity-75">2. Dryer</span>
+                        <span className="font-bold">
+                          {order.dryer_pcs != null ? `${order.dryer_pcs} pcs` : '-'}
+                        </span>
+                      </div>
+                      <div
+                        className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between ${
+                          order.mismatch_stage === 'ironing'
+                            ? 'bg-red-100 border-red-400 text-red-900'
+                            : 'bg-white'
+                        }`}
+                      >
+                        <span className="font-medium opacity-75">3. Setrika</span>
+                        <span className="font-bold">
+                          {order.ironing_pcs != null ? `${order.ironing_pcs} pcs` : '-'}
+                        </span>
+                      </div>
                     </div>
-                    <div
-                      className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between ${
-                        order.mismatch_stage === 'dryer'
-                          ? 'bg-red-100 border-red-400 text-red-900'
-                          : 'bg-white'
-                      }`}
-                    >
-                      <span className="font-medium opacity-75">2. Dryer</span>
-                      <span className="font-bold">
-                        {order.dryer_pcs != null ? `${order.dryer_pcs} pcs` : '-'}
-                      </span>
-                    </div>
-                    <div
-                      className={`rounded-lg border px-2.5 py-1.5 flex items-center justify-between ${
-                        order.mismatch_stage === 'ironing'
-                          ? 'bg-red-100 border-red-400 text-red-900'
-                          : 'bg-white'
-                      }`}
-                    >
-                      <span className="font-medium opacity-75">3. Setrika</span>
-                      <span className="font-bold">
-                        {order.ironing_pcs != null ? `${order.ironing_pcs} pcs` : '-'}
-                      </span>
-                    </div>
-                  </div>
+                  )}
 
                   {/* Cancelled + Refund Indicator Banner */}
                   {order.execution_status === 'cancelled' && (
@@ -1084,6 +1100,35 @@ export const OrderHistory = () => {
                           >
                             <FileWarning className="h-3.5 w-3.5 mr-1" />
                             Ajukan Batal / Revisi
+                          </Button>
+                        )
+                      )}
+                    </div>
+                  )}
+
+                  {/* Completed Instant Order Cancellation (Refund Batal) */}
+                  {order.is_instant_order && order.execution_status === 'completed' && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t">
+                      {isApprover ? (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-bold"
+                          onClick={() => setDirectCancelOrder(order)}
+                        >
+                          <Ban className="h-3.5 w-3.5 mr-1" />
+                          Batalkan Transaksi (Refund)
+                        </Button>
+                      ) : (
+                        !hasPendingRevision && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="border-amber-300 text-amber-800 hover:bg-amber-50 text-xs"
+                            onClick={() => setRevisionOrder(order)}
+                          >
+                            <FileWarning className="h-3.5 w-3.5 mr-1" />
+                            Ajukan Batal / Refund
                           </Button>
                         )
                       )}

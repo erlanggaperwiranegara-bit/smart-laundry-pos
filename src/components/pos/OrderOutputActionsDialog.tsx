@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   MessageCircle,
@@ -9,6 +9,7 @@ import {
   Copy,
   ExternalLink,
   PlusCircle,
+  Zap,
 } from 'lucide-react';
 import {
   Dialog,
@@ -89,6 +90,12 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
 
   const paperWidth = printerSettings.paperWidth;
   const cashierName = user?.full_name || user?.email || undefined;
+  const isInstantOrder = Boolean(order?.is_instant_order);
+
+  useEffect(() => {
+    setPrintMode(order?.is_instant_order ? 'receipt_only' : 'both');
+    setActiveTab('actions');
+  }, [order?.id, order?.is_instant_order]);
 
   if (!order) return null;
 
@@ -191,19 +198,27 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
         </DialogHeader>
 
         <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as typeof activeTab)}>
-          <TabsList className="grid w-full grid-cols-4">
-            <TabsTrigger value="actions">3 Aksi Utama</TabsTrigger>
+          <TabsList className={`grid w-full ${isInstantOrder ? 'grid-cols-3' : 'grid-cols-4'}`}>
+            <TabsTrigger value="actions">{isInstantOrder ? 'Aksi Utama' : '3 Aksi Utama'}</TabsTrigger>
             <TabsTrigger value="wa">Preview WA</TabsTrigger>
             <TabsTrigger value="thermal">Struk Thermal</TabsTrigger>
-            <TabsTrigger value="sticker">Stiker Label</TabsTrigger>
+            {!isInstantOrder && <TabsTrigger value="sticker">Stiker Label</TabsTrigger>}
           </TabsList>
 
-          {/* 3 Main Action Buttons */}
+          {/* Main Action Buttons */}
           <TabsContent value="actions" className="space-y-3 pt-3">
             <div className="rounded-xl border bg-slate-50 p-4 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs text-slate-500 uppercase font-semibold">Kode Order</p>
-                <p className="text-3xl font-black tracking-wider text-blue-700">{orderCode}</p>
+                <div className="flex items-center gap-2">
+                  <p className="text-3xl font-black tracking-wider text-blue-700">{orderCode}</p>
+                  {isInstantOrder && (
+                    <Badge className="bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold">
+                      <Zap className="h-3.5 w-3.5 mr-1" />
+                      Self Service / Instan
+                    </Badge>
+                  )}
+                </div>
               </div>
               <div className="text-right">
                 <div className="text-sm font-bold text-slate-900">
@@ -217,7 +232,9 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                   {order.payment_method ? ` • ${formatPaymentMethodLabel(order.payment_method)}` : ''}
                 </p>
                 <p className="text-xs text-slate-500">
-                  Est. Selesai: {formatDateTimeID(order.estimated_completion)}
+                  {isInstantOrder
+                    ? 'Status: SELESAI (Transaksi Instan)'
+                    : `Est. Selesai: ${formatDateTimeID(order.estimated_completion)}`}
                 </p>
               </div>
             </div>
@@ -226,9 +243,13 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
               {/* Action 1: Kirim Nota ke WA */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-xl border-2 border-emerald-200 bg-emerald-50/60 p-3">
                 <div className="flex-1">
-                  <p className="font-bold text-emerald-900 text-sm">1. Kirim Nota ke WA</p>
+                  <p className="font-bold text-emerald-900 text-sm">
+                    1. Kirim Nota ke WA {isInstantOrder ? '(Opsional)' : ''}
+                  </p>
                   <p className="text-xs text-emerald-800/80">
-                    Kirim rincian Kode Order, layanan/kg, diskon, status bayar/sisa tagihan & estimasi selesai ke WhatsApp pelanggan.
+                    {isInstantOrder
+                      ? 'Kirim nota digital transaksi instan (rincian item, total, dan status LUNAS) ke WhatsApp pelanggan.'
+                      : 'Kirim rincian Kode Order, layanan/kg, diskon, status bayar/sisa tagihan & estimasi selesai ke WhatsApp pelanggan.'}
                   </p>
                 </div>
                 <div className="flex gap-2">
@@ -267,8 +288,9 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                       </Badge>
                     </p>
                     <p className="text-xs text-blue-800/80">
-                      Cetak Nota Pelanggan + Label Produksi keranjang sekaligus dengan garis potong,
-                      atau cetak salah satu.
+                      {isInstantOrder
+                        ? 'Cetak struk transaksi instan untuk pelanggan (tanpa label produksi).'
+                        : 'Cetak Nota Pelanggan + Label Produksi keranjang sekaligus dengan garis potong, atau cetak salah satu.'}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -312,75 +334,92 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {isInstantOrder ? (
                   <Button
                     type="button"
                     disabled={isPrinting}
-                    className="h-12 px-3 text-xs font-extrabold bg-blue-600 hover:bg-blue-700 text-white"
-                    onClick={() => {
-                      setPrintMode('both');
-                      void handlePrintBundle('both');
-                    }}
-                  >
-                    <Printer className="h-4 w-4 mr-1.5 shrink-0" />
-                    Cetak Nota + Label (Sekaligus)
-                  </Button>
-                  <Button
-                    type="button"
-                    disabled={isPrinting}
-                    variant="outline"
-                    className="h-12 px-3 text-xs font-bold bg-white border-blue-300 text-blue-900 hover:bg-blue-100"
+                    className="w-full h-12 px-4 text-sm font-extrabold bg-blue-600 hover:bg-blue-700 text-white"
                     onClick={() => {
                       setPrintMode('receipt_only');
                       void handlePrintBundle('receipt_only');
                     }}
                   >
-                    <Printer className="h-4 w-4 mr-1.5 shrink-0" />
-                    Hanya Nota
+                    <Printer className="h-4 w-4 mr-2 shrink-0" />
+                    Cetak Struk ({paperWidth}mm)
                   </Button>
-                  <Button
-                    type="button"
-                    disabled={isPrinting}
-                    variant="outline"
-                    className="h-12 px-3 text-xs font-bold bg-white border-amber-300 text-amber-900 hover:bg-amber-50"
-                    onClick={() => {
-                      setPrintMode('label_only');
-                      void handlePrintBundle('label_only');
-                    }}
-                  >
-                    <Tag className="h-4 w-4 mr-1.5 shrink-0" />
-                    Hanya Label
-                  </Button>
-                </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <Button
+                      type="button"
+                      disabled={isPrinting}
+                      className="h-12 px-3 text-xs font-extrabold bg-blue-600 hover:bg-blue-700 text-white"
+                      onClick={() => {
+                        setPrintMode('both');
+                        void handlePrintBundle('both');
+                      }}
+                    >
+                      <Printer className="h-4 w-4 mr-1.5 shrink-0" />
+                      Cetak Nota + Label (Sekaligus)
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={isPrinting}
+                      variant="outline"
+                      className="h-12 px-3 text-xs font-bold bg-white border-blue-300 text-blue-900 hover:bg-blue-100"
+                      onClick={() => {
+                        setPrintMode('receipt_only');
+                        void handlePrintBundle('receipt_only');
+                      }}
+                    >
+                      <Printer className="h-4 w-4 mr-1.5 shrink-0" />
+                      Hanya Nota
+                    </Button>
+                    <Button
+                      type="button"
+                      disabled={isPrinting}
+                      variant="outline"
+                      className="h-12 px-3 text-xs font-bold bg-white border-amber-300 text-amber-900 hover:bg-amber-50"
+                      onClick={() => {
+                        setPrintMode('label_only');
+                        void handlePrintBundle('label_only');
+                      }}
+                    >
+                      <Tag className="h-4 w-4 mr-1.5 shrink-0" />
+                      Hanya Label
+                    </Button>
+                  </div>
+                )}
               </div>
 
-              {/* Action 3: Print Stiker Label Produksi */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-xl border-2 border-amber-300 bg-amber-50/70 p-3">
-                <div className="flex-1">
-                  <p className="font-bold text-amber-950 text-sm">3. Print Stiker Label Produksi</p>
-                  <p className="text-xs text-amber-900/80">
-                    Tempel di keranjang/plastik: Kode Order besar, Nama + 4 digit akhir HP, Parfum/Noda & Checklist fisik Washer → Dryer → Setrika → Packing.
-                  </p>
+              {/* Action 3: Print Stiker Label Produksi (Omitted for Instant Orders) */}
+              {!isInstantOrder && (
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-xl border-2 border-amber-300 bg-amber-50/70 p-3">
+                  <div className="flex-1">
+                    <p className="font-bold text-amber-950 text-sm">3. Print Stiker Label Produksi</p>
+                    <p className="text-xs text-amber-900/80">
+                      Tempel di keranjang/plastik: Kode Order besar, Nama + 4 digit akhir HP, Parfum/Noda & Checklist fisik Washer → Dryer → Setrika → Packing.
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setActiveTab('sticker')}
+                    >
+                      Preview
+                    </Button>
+                    <Button
+                      type="button"
+                      className="h-12 px-4 text-sm font-bold bg-amber-600 hover:bg-amber-700 text-white"
+                      onClick={handlePrintSticker}
+                    >
+                      <Tag className="h-5 w-5 mr-1.5" />
+                      Print Stiker Label Produksi
+                    </Button>
+                  </div>
                 </div>
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setActiveTab('sticker')}
-                  >
-                    Preview
-                  </Button>
-                  <Button
-                    type="button"
-                    className="h-12 px-4 text-sm font-bold bg-amber-600 hover:bg-amber-700 text-white"
-                    onClick={handlePrintSticker}
-                  >
-                    <Tag className="h-5 w-5 mr-1.5" />
-                    Print Stiker Label Produksi
-                  </Button>
-                </div>
-              </div>
+              )}
             </div>
           </TabsContent>
 
@@ -426,24 +465,28 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                 >
                   80mm
                 </Button>
-                <span className="text-xs font-semibold text-slate-600 ml-1">Mode:</span>
-                {(
-                  [
-                    { id: 'both', label: 'Nota + Label' },
-                    { id: 'receipt_only', label: 'Hanya Nota' },
-                    { id: 'label_only', label: 'Hanya Label' },
-                  ] as Array<{ id: ThermalPrintMode; label: string }>
-                ).map((m) => (
-                  <Button
-                    key={m.id}
-                    type="button"
-                    size="sm"
-                    variant={printMode === m.id ? 'default' : 'outline'}
-                    onClick={() => setPrintMode(m.id)}
-                  >
-                    {m.label}
-                  </Button>
-                ))}
+                {!isInstantOrder && (
+                  <>
+                    <span className="text-xs font-semibold text-slate-600 ml-1">Mode:</span>
+                    {(
+                      [
+                        { id: 'both', label: 'Nota + Label' },
+                        { id: 'receipt_only', label: 'Hanya Nota' },
+                        { id: 'label_only', label: 'Hanya Label' },
+                      ] as Array<{ id: ThermalPrintMode; label: string }>
+                    ).map((m) => (
+                      <Button
+                        key={m.id}
+                        type="button"
+                        size="sm"
+                        variant={printMode === m.id ? 'default' : 'outline'}
+                        onClick={() => setPrintMode(m.id)}
+                      >
+                        {m.label}
+                      </Button>
+                    ))}
+                  </>
+                )}
               </div>
               <Button type="button" onClick={handlePrintThermal} className="bg-blue-600 hover:bg-blue-700">
                 <Printer className="h-4 w-4 mr-1.5" />
@@ -480,7 +523,11 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                       Pelanggan: <b>{order.customer_name} • {last4}</b>
                     </div>
                     <div className="text-[10px]">
-                      Est. Selesai: <b>{formatDateTimeID(order.estimated_completion)}</b>
+                      {isInstantOrder ? (
+                        <>Status: <b>SELESAI (Transaksi Instan)</b></>
+                      ) : (
+                        <>Est. Selesai: <b>{formatDateTimeID(order.estimated_completion)}</b></>
+                      )}
                     </div>
                     <div className="border-t border-dashed border-slate-400 my-1" />
                     {order.order_items.map((item, idx) => (
@@ -497,12 +544,16 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                         </div>
                       </div>
                     ))}
-                    <div className="border-t border-dashed border-slate-400 my-1" />
-                    <div className="text-[10px]">
-                      Parfum: <b>{order.perfume || 'Standar'}</b>
-                    </div>
-                    {order.initial_condition_notes && (
-                      <div className="text-[10px]">Catatan: {order.initial_condition_notes}</div>
+                    {!isInstantOrder && (
+                      <>
+                        <div className="border-t border-dashed border-slate-400 my-1" />
+                        <div className="text-[10px]">
+                          Parfum: <b>{order.perfume || 'Standar'}</b>
+                        </div>
+                        {order.initial_condition_notes && (
+                          <div className="text-[10px]">Catatan: {order.initial_condition_notes}</div>
+                        )}
+                      </>
                     )}
                     <div className="border-t border-dashed border-slate-400 my-1" />
                     <div className="flex justify-between">

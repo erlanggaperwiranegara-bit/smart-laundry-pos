@@ -11,6 +11,7 @@ import {
   Sparkles,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -60,10 +61,12 @@ export const ManageServiceCategoriesModal: React.FC<ManageServiceCategoriesModal
 
   const [newName, setNewName] = useState('');
   const [newIsProduct, setNewIsProduct] = useState(false);
+  const [newSkipProduction, setNewSkipProduction] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editIsProduct, setEditIsProduct] = useState(false);
+  const [editSkipProduction, setEditSkipProduction] = useState(false);
   const [deleteWarning, setDeleteWarning] = useState<string | null>(null);
 
   // Fetch all active services across branches to compute live usage counts per category
@@ -112,11 +115,13 @@ export const ManageServiceCategoriesModal: React.FC<ManageServiceCategoriesModal
       const created = await createMutation.mutateAsync({
         name: newName,
         is_product: newIsProduct,
+        skip_production: newSkipProduction,
         existingCategories: categories,
       });
       toast.success(`Kategori "${created.name}" berhasil ditambahkan dan aktif di 4 cabang!`);
       setNewName('');
       setNewIsProduct(false);
+      setNewSkipProduction(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal menambah kategori');
     }
@@ -127,6 +132,7 @@ export const ManageServiceCategoriesModal: React.FC<ManageServiceCategoriesModal
     setEditingId(cat.id);
     setEditName(cat.name);
     setEditIsProduct(Boolean(cat.is_product));
+    setEditSkipProduction(Boolean(cat.skip_production));
   };
 
   const handleSaveEdit = async (cat: ServiceCategory88) => {
@@ -135,6 +141,7 @@ export const ManageServiceCategoriesModal: React.FC<ManageServiceCategoriesModal
         category: cat,
         nextName: editName,
         is_product: editIsProduct,
+        skip_production: editSkipProduction,
         existingCategories: categories,
       });
       toast.success(`Kategori diperbarui menjadi "${updated.name}".`);
@@ -268,6 +275,25 @@ export const ManageServiceCategoriesModal: React.FC<ManageServiceCategoriesModal
                 Tambah
               </Button>
             </div>
+            <label
+              htmlFor="new-cat-skip-production"
+              className="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 cursor-pointer"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                  <Zap className="h-3.5 w-3.5 text-emerald-700" />
+                  Transaksi Instan (Langsung Selesai Tanpa Produksi &amp; Setrika)
+                </p>
+                <p className="text-[11px] text-emerald-800">
+                  Aktifkan untuk kategori Self Service, Minuman, atau item ritel langsung selesai.
+                </p>
+              </div>
+              <Switch
+                id="new-cat-skip-production"
+                checked={newSkipProduction}
+                onCheckedChange={(v) => setNewSkipProduction(Boolean(v))}
+              />
+            </label>
             {isDuplicateNew && (
               <p className="text-xs font-bold text-rose-700 flex items-center gap-1.5">
                 <AlertTriangle className="h-3.5 w-3.5" />
@@ -351,6 +377,13 @@ export const ManageServiceCategoriesModal: React.FC<ManageServiceCategoriesModal
                             />
                             Barang Ritel
                           </label>
+                          <label className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800 cursor-pointer">
+                            <Checkbox
+                              checked={editSkipProduction}
+                              onCheckedChange={(v) => setEditSkipProduction(Boolean(v))}
+                            />
+                            Transaksi Instan (Tanpa Produksi &amp; Setrika)
+                          </label>
                         </div>
                         {isDupEdit && (
                           <p className="text-[11px] font-bold text-rose-700">
@@ -371,6 +404,12 @@ export const ManageServiceCategoriesModal: React.FC<ManageServiceCategoriesModal
                             <Badge variant="outline" className="text-[10px] text-blue-800 border-blue-200 bg-blue-50">
                               <Sparkles className="h-3 w-3 mr-1" />
                               Layanan Cuci
+                            </Badge>
+                          )}
+                          {cat.skip_production && (
+                            <Badge className="bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold">
+                              <Zap className="h-3 w-3 mr-0.5" />
+                              Instan
                             </Badge>
                           )}
                           <Badge variant="secondary" className="text-[10px] font-bold">

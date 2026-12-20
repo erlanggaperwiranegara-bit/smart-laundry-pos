@@ -227,7 +227,8 @@ export function buildOrderReceiptEscPosBytes(
   } = {}
 ): Uint8Array {
   const paperWidth: ThermalPaperWidth = options.paperWidth === 80 ? 80 : 58;
-  const mode: ThermalPrintMode = options.mode || 'both';
+  const mode: ThermalPrintMode =
+    options.mode || (order.is_instant_order ? 'receipt_only' : 'both');
   const cols = getColumnsForPaperWidth(paperWidth);
   const divider = '-'.repeat(cols);
   const thickDivider = '='.repeat(cols);
@@ -291,12 +292,16 @@ export function buildOrderReceiptEscPosBytes(
     }
     pushLines(formatTwoColumnLine('Pelanggan:', `${order.customer_name} (${last4})`, cols));
     pushLines(formatTwoColumnLine('No. HP:', order.customer_phone || '-', cols));
-    pushLines(formatTwoColumnLine('Est. Selesai:', formatDateTimeID(order.estimated_completion), cols));
+    if (order.is_instant_order) {
+      pushLines(formatTwoColumnLine('Status:', 'SELESAI (Instan)', cols));
+    } else {
+      pushLines(formatTwoColumnLine('Est. Selesai:', formatDateTimeID(order.estimated_completion), cols));
+    }
     pushLine(divider);
 
     // Rincian Layanan
     chunks.push(CMD.BOLD_ON);
-    pushLine('RINCIAN LAYANAN');
+    pushLine(order.is_instant_order ? 'RINCIAN ITEM' : 'RINCIAN LAYANAN');
     chunks.push(CMD.BOLD_OFF);
 
     for (const item of order.order_items || []) {
@@ -309,11 +314,13 @@ export function buildOrderReceiptEscPosBytes(
     }
 
     pushLine(divider);
-    pushLines(formatTwoColumnLine('Parfum:', order.perfume || 'Standar', cols));
-    if (order.initial_condition_notes) {
-      pushLines(wrapTextLines(`Catatan: ${order.initial_condition_notes}`, cols));
+    if (!order.is_instant_order) {
+      pushLines(formatTwoColumnLine('Parfum:', order.perfume || 'Standar', cols));
+      if (order.initial_condition_notes) {
+        pushLines(wrapTextLines(`Catatan: ${order.initial_condition_notes}`, cols));
+      }
+      pushLine(divider);
     }
-    pushLine(divider);
 
     // Ringkasan Pembayaran
     pushLines(formatTwoColumnLine('Subtotal', formatRp(order.subtotal), cols));
