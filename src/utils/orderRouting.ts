@@ -5,10 +5,12 @@ import { DEFAULT_SERVICE_CATEGORIES_88 } from '@/utils/serviceCategories';
 
 export type OrderRouteKind =
   | 'empty'
-  | 'instant'         // skip_washer = true,  skip_iron = true  -> completed immediately when paid Lunas
-  | 'direct_setrika'  // skip_washer = true,  skip_iron = false -> dryer_done immediately (skips Washer & Dryer)
-  | 'kasir_only'      // skip_washer = false, skip_iron = true  -> in_queue -> washer -> ready_for_pickup (skips /setrika)
-  | 'normal';         // skip_washer = false, skip_iron = false -> in_queue -> washer -> dryer_done -> ironing -> ready_for_pickup
+  | 'addon_only_invalid'    // Only is_addon = true items -> MUST be rejected at POS!
+  | 'instant'               // Pure Self Service / Minuman (no core, no addon) -> completed when Lunas
+  | 'instant_with_delivery' // Self Service / Minuman + Delivery Pickup (no core laundry) -> ready_for_pickup, no pcs
+  | 'direct_setrika'        // Core items all skip_washer = true, skip_iron = false -> dryer_done immediately
+  | 'kasir_only'            // Core items all skip_iron = true (with >=1 skip_washer = false) -> in_queue -> ready_for_pickup
+  | 'normal';               // Core items need Washer & Setrika -> in_queue -> washer -> dryer_done -> ironing -> ready_for_pickup
 
 export interface RoutableService extends InstantCheckableService {
   skip_washer?: boolean | null;
@@ -33,10 +35,23 @@ export interface CartRoutingPlan {
   skipWasher: boolean;
   skipIron: boolean;
   isInstantOrder: boolean;
+  requiresPcs: boolean;
   kasirDoesIroning: boolean;
   isNonIroningSetrika: boolean;
+  isPureDryClean: boolean;
   hasInstantOrAddonItems: boolean;
   hasLaundryItems: boolean;
+}
+
+export function isServiceDryClean(svc: {
+  name?: string | null;
+  category?: string | null;
+  category_name?: string | null;
+  service_category_group?: string | null;
+}): boolean {
+  const cat = `${svc.category_name || ''} ${svc.service_category_group || ''}`.toLowerCase();
+  const name = String(svc.name || '').toLowerCase();
+  return cat.includes('dry clean') || svc.category === 'dry' || /\bdry\s*clean\b/.test(name);
 }
 
 /**
@@ -47,7 +62,8 @@ export function resolveServiceRoutingFlags(
   svc: RoutableService,
   categories: ServiceCategory88[] = DEFAULT_SERVICE_CATEGORIES_88
 ): ServiceRoutingFlags {
-  const isAddon = Boolean(svc.is_addon);
+  const isAddon =
+    Boolean(svc.is_addon) || /^DELIVERY\s+PICKUP\b/i.test(String(svc.name || '').trim());
   if (isAddon) {
     return {
       skip_washer: true,
@@ -95,11 +111,12 @@ export function resolveServiceRoutingFlags(
 
 /**
  * Resolves the operational route for an entire cart (single or mixed items + add-ons).
- * - Add-ons (`is_addon = true`, e.g., Delivery Pickup) inherit the route of primary items.
- * - If cart has ONLY add-ons or instant items -> `'instant'` (`completed` when Lunas).
- * - If any primary item needs Washer AND any needs Setrika -> `'normal'`.
- * - If primary items need ONLY Setrika (`skip_washer = true, skip_iron = false`) -> `'direct_setrika'` (`dryer_done`).
- * - If primary items need ONLY Kasir (`skip_washer = false, skip_iron = true`) -> `'kasir_only'` (`in_queue` -> `ready_for_pickup`).
+ * - Only add-ons (`is_addon = true`) -> `'addon_only_invalid'` (MUST be rejected at POS!)
+ * - Only instant items (no add-on) -> `'instant'` (`completed` when Lunas, no pcs)
+ * - Instant + add-on (no core laundry) -> `'instant_with_delivery'` (`ready_for_pickup`, no pcs)
+ * - Core items with all `skip_washer = true` -> `'direct_setrika'` (`dryer_done`, requires pcs)
+ * - Core items with >=1 `skip_washer = false` and all `skip_iron = true` -> `'kasir_only'` (`in_queue` -> `ready_for_pickup`, requires pcs)
+ * - Core items with >=1 `skip_washer = false` and >=1 `skip_iron = false` -> `'normal'` (`in_queue` -> `dryer_done` -> `ironing` -> `ready_for_pickup`, requires pcs)
  */
 export function resolveCartRouting(
   items: RoutableService[],
@@ -112,8 +129,10 @@ export function resolveCartRouting(
       skipWasher: false,
       skipIron: false,
       isInstantOrder: false,
+      requiresPcs: false,
       kasirDoesIroning: false,
       isNonIroningSetrika: false,
+      isPureDryClean: false,
       hasInstantOrAddonItems: false,
       hasLaundryItems: false,
     };
@@ -124,44 +143,70 @@ export function resolveCartRouting(
     flags: resolveServiceRoutingFlags(item, categories),
   }));
 
-  const primary = resolved.filter((r) => !r.flags.is_addon);
+  const addonItems = resolved.filter((r) => r.flags.is_addon);
+  const nonAddonItems = resolved.filter((r) => !r.flags.is_addon);
   const hasInstantOrAddonItems = resolved.some((r) => r.flags.skip_production || r.flags.is_addon);
 
-  // Cart contains ONLY add-ons -> treat as instant
-  if (primary.length === 0) {
+  // Rule: Add-on only (e.g., DELIVERY PICKUP alone without core or instant items) MUST be rejected!
+  if (nonAddonItems.length === 0) {
+    return {
+      routeKind: 'addon_only_invalid',
+      initialStatus: 'in_queue',
+      skipWasher: true,
+      skipIron: true,
+      isInstantOrder: false,
+      requiresPcs: false,
+      kasirDoesIroning: false,
+      isNonIroningSetrika: false,
+      isPureDryClean: false,
+      hasInstantOrAddonItems: true,
+      hasLaundryItems: false,
+    };
+  }
+
+  // Separate instant items from core laundry items
+  const coreLaundry = nonAddonItems.filter((r) => !(r.flags.skip_washer && r.flags.skip_iron));
+
+  // No core laundry -> either pure Instant or Instant + Add-on (Delivery)
+  if (coreLaundry.length === 0) {
+    if (addonItems.length > 0) {
+      return {
+        routeKind: 'instant_with_delivery',
+        initialStatus: 'ready_for_pickup',
+        skipWasher: true,
+        skipIron: true,
+        isInstantOrder: false,
+        requiresPcs: false,
+        kasirDoesIroning: false,
+        isNonIroningSetrika: false,
+        isPureDryClean: false,
+        hasInstantOrAddonItems: true,
+        hasLaundryItems: false,
+      };
+    }
+
     return {
       routeKind: 'instant',
       initialStatus: 'completed',
       skipWasher: true,
       skipIron: true,
       isInstantOrder: true,
+      requiresPcs: false,
       kasirDoesIroning: false,
       isNonIroningSetrika: false,
+      isPureDryClean: false,
       hasInstantOrAddonItems: true,
       hasLaundryItems: false,
     };
   }
 
-  const needsWasher = primary.some((r) => !r.flags.skip_washer);
-  const needsIron = primary.some((r) => !r.flags.skip_iron);
-  const kasirDoesIroning = primary.some((r) => r.flags.kasir_does_ironing);
-
-  if (!needsWasher && !needsIron) {
-    return {
-      routeKind: 'instant',
-      initialStatus: 'completed',
-      skipWasher: true,
-      skipIron: true,
-      isInstantOrder: true,
-      kasirDoesIroning: false,
-      isNonIroningSetrika: false,
-      hasInstantOrAddonItems: true,
-      hasLaundryItems: false,
-    };
-  }
+  const needsWasher = coreLaundry.some((r) => !r.flags.skip_washer);
+  const needsIron = coreLaundry.some((r) => !r.flags.skip_iron);
+  const kasirDoesIroning = coreLaundry.some((r) => r.flags.kasir_does_ironing);
+  const isPureDryClean = coreLaundry.every((r) => isServiceDryClean(r.item));
 
   // Check if every item going to /setrika is a non-ironing item (SANDAL, Sepatu, Tas)
-  const setrikaItems = primary.filter((r) => !r.flags.skip_iron);
+  const setrikaItems = coreLaundry.filter((r) => !r.flags.skip_iron);
   const isNonIroningSetrika =
     needsIron &&
     setrikaItems.length > 0 &&
@@ -186,8 +231,10 @@ export function resolveCartRouting(
       skipWasher: true,
       skipIron: false,
       isInstantOrder: false,
+      requiresPcs: true,
       kasirDoesIroning: false,
       isNonIroningSetrika,
+      isPureDryClean,
       hasInstantOrAddonItems,
       hasLaundryItems: true,
     };
@@ -200,8 +247,10 @@ export function resolveCartRouting(
       skipWasher: false,
       skipIron: true,
       isInstantOrder: false,
+      requiresPcs: true,
       kasirDoesIroning,
       isNonIroningSetrika: false,
+      isPureDryClean: false,
       hasInstantOrAddonItems,
       hasLaundryItems: true,
     };
@@ -213,8 +262,10 @@ export function resolveCartRouting(
     skipWasher: false,
     skipIron: false,
     isInstantOrder: false,
+    requiresPcs: true,
     kasirDoesIroning,
     isNonIroningSetrika,
+    isPureDryClean,
     hasInstantOrAddonItems,
     hasLaundryItems: true,
   };
@@ -222,8 +273,7 @@ export function resolveCartRouting(
 
 /**
  * Runtime helper for existing/fetched orders to check whether an order going through
- * the Setrika queue consists strictly of non-ironing items (SANDAL, Sepatu, Tas)
- * so WhatsApp uses neutral wording ("sedang diproses / dibersihkan").
+ * the Setrika queue consists strictly of non-ironing items (SANDAL, Sepatu, Tas).
  */
 export function isOrderNonIroningSetrika(order: Partial<LaundryOrder88> | null | undefined): boolean {
   if (!order) return false;
@@ -236,6 +286,21 @@ export function isOrderNonIroningSetrika(order: Partial<LaundryOrder88> | null |
   return setrikaItems.every((i) => isExcludedFromIroning(i));
 }
 
+export function isOrderPureDryClean(order: Partial<LaundryOrder88> | null | undefined): boolean {
+  if (!order) return false;
+  const items = ((order.order_items || []) as OrderItem88[]).filter(
+    (i) => !i.is_addon && !i.skip_production && !(i.skip_washer && i.skip_iron)
+  );
+  if (items.length === 0) return false;
+  return items.every((i) =>
+    isServiceDryClean({
+      name: i.service_name,
+      category: i.category,
+      service_category_group: i.service_category_group || undefined,
+    })
+  );
+}
+
 export function isOrderKasirOnly(order: Partial<LaundryOrder88> | null | undefined): boolean {
   if (!order) return false;
   return Boolean(order.skip_iron && !order.is_instant_order);
@@ -244,10 +309,76 @@ export function isOrderKasirOnly(order: Partial<LaundryOrder88> | null | undefin
 export function isOrderKasirDoesIroning(order: Partial<LaundryOrder88> | null | undefined): boolean {
   if (!order) return false;
   if (order.kasir_does_ironing) return true;
-  return (order.order_items || []).some((i) => Boolean(i.kasir_does_ironing));
+  return (order.order_items || []).some(
+    (i) =>
+      Boolean(i.kasir_does_ironing) ||
+      String(i.service_name || '').trim().toUpperCase() === 'HORDENG + SETRIKA'
+  );
 }
 
 export function isOrderDirectSetrika(order: Partial<LaundryOrder88> | null | undefined): boolean {
   if (!order) return false;
   return Boolean(order.skip_washer && !order.skip_iron && !order.is_instant_order);
+}
+
+export interface OrderItemTypeBadge {
+  label: string;
+  tone: 'purple' | 'cyan' | 'amber' | 'emerald' | 'blue' | 'slate';
+}
+
+/**
+ * Returns crisp, de-duplicated item-type badges for Kasir, Setrika, and Order History cards:
+ * Sepatu, Tas, Sandal, Dry Clean, Bedcover, Cuci Lipat, Setrika Saja, Self Service / Instan,
+ * Kasir: Cuci & Setrika, and Sebagian Tanpa Setrika (on mixed orders).
+ */
+export function getOrderItemTypeBadges(order: Partial<LaundryOrder88> | null | undefined): OrderItemTypeBadge[] {
+  if (!order) return [];
+  const badges: OrderItemTypeBadge[] = [];
+  const add = (label: string, tone: OrderItemTypeBadge['tone']) => {
+    if (!badges.some((b) => b.label === label)) {
+      badges.push({ label, tone });
+    }
+  };
+
+  if (order.is_instant_order) {
+    add('Self Service / Instan', 'emerald');
+    return badges;
+  }
+
+  const items = (order.order_items || []) as OrderItem88[];
+  const coreItems = items.filter((i) => !i.is_addon && !i.skip_production && !(i.skip_washer && i.skip_iron));
+
+  if (isOrderKasirDoesIroning(order)) {
+    add('Kasir: Cuci & Setrika', 'amber');
+  }
+
+  let hasSkipIronCore = false;
+  let hasNeedsIronCore = false;
+
+  for (const item of coreItems) {
+    const name = String(item.service_name || '').toLowerCase();
+    const cat = String(item.service_category_group || '').toLowerCase();
+
+    if (item.skip_iron) hasSkipIronCore = true;
+    else hasNeedsIronCore = true;
+
+    if (/\b(sepatu|shoes)\b/.test(name) || cat === 'sepatu') add('Sepatu', 'purple');
+    else if (/\b(tas|bag)\b/.test(name) || cat === 'tas') add('Tas', 'purple');
+    else if (/\bsandal\b/.test(name)) add('Sandal', 'purple');
+    else if (isServiceDryClean({ name: item.service_name, category: item.category, service_category_group: item.service_category_group })) {
+      add('Dry Clean', 'blue');
+    } else if (/\b(bed\s*cover|bedcover|selimut)\b/.test(name) || cat === 'bedcover') {
+      add('Bedcover', 'cyan');
+    } else if (/\bcuci\s*lipat\b/.test(name)) {
+      add('Cuci Lipat', 'cyan');
+    } else if (/\bsetrika\b/.test(name) && !/\bcuci\b/.test(name) && !/\bhordeng\b/.test(name)) {
+      add('Setrika Saja', 'purple');
+    }
+  }
+
+  if (hasSkipIronCore && hasNeedsIronCore) {
+    add('Sebagian Tanpa Setrika', 'amber');
+  }
+
+  return badges;
 }

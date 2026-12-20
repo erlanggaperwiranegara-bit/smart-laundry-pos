@@ -1,15 +1,22 @@
 import {
+  COMPACT_RECEIPT_TERMS_3_POINTS,
   DEFAULT_RECEIPT_TERMS,
+  SELF_SERVICE_TERMS_3_POINTS,
   formatDateTimeID,
   formatPaymentMethodLabel,
   formatRp,
   getLast4Phone,
   getOrderDisplayCode,
-  getOrderFinalPcs,
   getRemainingBalance,
   type LaundryOrder88,
   type ThermalPrintMode,
 } from '@/types/laundryPro88';
+import {
+  computeEstimatedSessionWIB,
+  formatDateTimeWIB,
+  formatStoreHours,
+} from '@/utils/estimatedSession';
+import { buildProductionBags, type ProductionBag } from '@/utils/productionBags';
 
 export type ThermalPaperWidth = 58 | 80;
 export type ThermalPrintMethod = 'rawbt' | 'web_bluetooth' | 'browser';
@@ -215,6 +222,89 @@ export interface EscPosStoreInfo {
   address?: string | null;
   phone?: string | null;
   receipt_terms?: string | null;
+  open_hour?: string | null;
+  close_hour?: string | null;
+  instagram_handle?: string | null;
+}
+
+export function buildProductionBagsEscPosBytes(
+  bags: ProductionBag[],
+  storeName: string,
+  paperWidth: ThermalPaperWidth = 58
+): Uint8Array {
+  const cols = getColumnsForPaperWidth(paperWidth);
+  const divider = '-'.repeat(cols);
+  const thickDivider = '='.repeat(cols);
+  const shortBranch =
+    storeName.replace(/^Laundry Pro 88\s*[-–]\s*/i, '').trim().toUpperCase() || 'OUTLET';
+
+  const chunks: Uint8Array[] = [CMD.INIT];
+  const pushLine = (line = '') => chunks.push(encodeAscii(`${line}\n`));
+  const pushLines = (lines: string[]) => {
+    for (const l of lines) pushLine(l);
+  };
+
+  bags.forEach((bag, idx) => {
+    chunks.push(CMD.ALIGN_CENTER, CMD.BOLD_ON);
+    pushLine(thickDivider);
+    pushLine(`LABEL PRODUKSI - ${shortBranch}`);
+    chunks.push(CMD.SIZE_DOUBLE);
+    pushLine(bag.codeWithBag);
+    chunks.push(CMD.SIZE_NORMAL);
+    pushLine(`[${bag.urgencyLabel}] | [${bag.paymentBannerLabel}]`);
+    chunks.push(CMD.BOLD_OFF, CMD.ALIGN_LEFT);
+    pushLine(divider);
+
+    pushLines(formatTwoColumnLine('Masuk :', bag.entryDisplay, cols));
+    chunks.push(CMD.BOLD_ON);
+    pushLines(formatTwoColumnLine('Target:', bag.targetSessionDisplay, cols));
+    pushLines(wrapTextLines(`${bag.customerName} [..${bag.phoneLast4}]`, cols));
+    if (bag.totalQtyPcs != null) {
+      pushLine(
+        bag.totalBags > 1
+          ? `Total Order (${bag.totalBags} bag): ${bag.totalQtyPcs} pcs`
+          : `Total Order: ${bag.totalQtyPcs} pcs`
+      );
+    }
+    chunks.push(CMD.BOLD_OFF);
+    pushLine(divider);
+
+    if (bag.routeBanner) {
+      chunks.push(CMD.ALIGN_CENTER, CMD.BOLD_ON);
+      pushLine(bag.routeBanner);
+      if (bag.routeSubNote) pushLine(bag.routeSubNote);
+      chunks.push(CMD.BOLD_OFF, CMD.ALIGN_LEFT);
+    }
+
+    for (const it of bag.items) {
+      pushLines(wrapTextLines(`- ${it.serviceName} (${it.qtyLabel})`, cols));
+    }
+    if (bag.hasDeliveryAddon) {
+      pushLine('(+ Delivery Pickup)');
+    }
+
+    pushLine(divider);
+    pushLines(wrapTextLines(`Parfum: ${bag.perfume}`, cols));
+    if (bag.conditionNotes) {
+      pushLines(wrapTextLines(`Catatan: ${bag.conditionNotes}`, cols));
+    }
+    pushLine(divider);
+
+    for (const stage of bag.checklistStages) {
+      pushLines(formatTwoColumnLine(`[ ] ${stage}`, '(Jml: ___ pcs)', cols));
+    }
+    pushLines(formatTwoColumnLine('[ ] Packing / Rak:', '________', cols));
+    pushLine(thickDivider);
+
+    if (idx < bags.length - 1) {
+      chunks.push(CMD.FEED_3, CMD.ALIGN_CENTER);
+      pushLine('- - - POTONG DI SINI - - -');
+      chunks.push(CMD.ALIGN_LEFT, CMD.CUT_PARTIAL);
+    }
+  });
+
+  chunks.push(CMD.FEED_4, CMD.CUT_PARTIAL);
+  return concatBytes(chunks);
 }
 
 export function buildOrderReceiptEscPosBytes(
@@ -224,6 +314,7 @@ export function buildOrderReceiptEscPosBytes(
     paperWidth?: ThermalPaperWidth;
     mode?: ThermalPrintMode;
     cashierName?: string | null;
+    includeFullTerms?: boolean;
   } = {}
 ): Uint8Array {
   const paperWidth: ThermalPaperWidth = options.paperWidth === 80 ? 80 : 58;
@@ -236,23 +327,46 @@ export function buildOrderReceiptEscPosBytes(
   const code = getOrderDisplayCode(order);
   const last4 = getLast4Phone(order.customer_phone);
   const remaining = getRemainingBalance(order);
-  const finalPcs = getOrderFinalPcs(order);
+  const shortBranch =
+    (store.name || 'Laundry Pro 88').replace(/^Laundry Pro 88\s*[-–]\s*/i, '').trim().toUpperCase() || 'OUTLET';
+  const hoursStr = formatStoreHours(store.open_hour, store.close_hour, '-');
+  const igHandle = store.instagram_handle || '@laundrypro88';
+  const entryStr = formatDateTimeWIB(order.order_date || order.created_at);
+  const estSession = computeEstimatedSessionWIB({
+    orderDate: order.order_date || order.created_at,
+    estimatedCompletion: order.estimated_completion,
+    closeHour: store.close_hour,
+    isInstantOrder: Boolean(order.is_instant_order),
+  });
+
   const paidAmount =
     order.payment_status === 'completed'
       ? Number(order.total_amount || 0)
       : order.payment_status === 'down_payment'
         ? Number(order.payment_amount || 0)
         : 0;
-  const cashChange =
-    order.payment_method === 'cash' && order.cash_received
-      ? Math.max(0, Number(order.cash_received) - paidAmount)
-      : 0;
+  const isCash = String(order.payment_method || '').toLowerCase() === 'cash';
+  const rawCash = order.cash_received != null ? Number(order.cash_received) : null;
+  const hasCashDetails = isCash && rawCash !== null && Number.isFinite(rawCash) && rawCash > 0;
+  const cashChange = hasCashDetails
+    ? order.change_amount != null && Number.isFinite(Number(order.change_amount))
+      ? Math.max(0, Number(order.change_amount))
+      : Math.max(0, rawCash - paidAmount)
+    : 0;
   const paymentStatusText =
     order.payment_status === 'completed'
-      ? 'LUNAS'
+      ? `LUNAS (${formatPaymentMethodLabel(order.payment_method)})`
       : order.payment_status === 'down_payment'
-        ? 'DP (BELUM LUNAS)'
-        : 'BELUM BAYAR';
+        ? 'BELUM LUNAS (DP)'
+        : 'BELUM LUNAS';
+
+  const statusFinalLine = order.is_instant_order
+    ? order.payment_status === 'completed'
+      ? 'LUNAS / SELESAI'
+      : 'BELUM LUNAS'
+    : order.payment_status === 'completed'
+      ? 'LUNAS'
+      : 'BELUM LUNAS';
 
   const chunks: Uint8Array[] = [CMD.INIT];
 
@@ -265,18 +379,16 @@ export function buildOrderReceiptEscPosBytes(
   };
 
   const appendReceiptSection = () => {
-    // Header: LAUNDRY PRO 88 + Branch Info
+    // Plain white header: LAUNDRY PRO 88 + CAB. [NAMA CABANG]
     chunks.push(CMD.ALIGN_CENTER, CMD.BOLD_ON, CMD.SIZE_DOUBLE_HEIGHT);
     pushLine('LAUNDRY PRO 88');
     chunks.push(CMD.SIZE_NORMAL);
-    pushLines(wrapTextLines(store.name || 'Laundry Pro 88', cols));
+    pushLines(wrapTextLines(`CAB. ${shortBranch}`, cols));
     chunks.push(CMD.BOLD_OFF);
     if (store.address) {
       pushLines(wrapTextLines(store.address, cols));
     }
-    if (store.phone) {
-      pushLine(`WA/Telp: ${sanitizeEscPosText(store.phone)}`);
-    }
+    pushLine(`WA: ${sanitizeEscPosText(store.phone || '-')} | ${hoursStr}`);
     pushLine(thickDivider);
 
     // Order Code highlight
@@ -286,39 +398,44 @@ export function buildOrderReceiptEscPosBytes(
     pushLine(divider);
 
     // Info Order
-    pushLines(formatTwoColumnLine('Tgl Masuk:', formatDateTimeID(order.order_date || order.created_at), cols));
+    pushLines(formatTwoColumnLine('Masuk :', entryStr, cols));
     if (options.cashierName) {
-      pushLines(formatTwoColumnLine('Kasir:', options.cashierName, cols));
+      pushLines(formatTwoColumnLine('Kasir :', options.cashierName, cols));
     }
-    pushLines(formatTwoColumnLine('Pelanggan:', `${order.customer_name} (${last4})`, cols));
-    pushLines(formatTwoColumnLine('No. HP:', order.customer_phone || '-', cols));
     if (order.is_instant_order) {
-      pushLines(formatTwoColumnLine('Status:', 'SELESAI (Instan)', cols));
+      chunks.push(CMD.BOLD_ON);
+      pushLines(formatTwoColumnLine('Tipe  :', 'SELF SERVICE (INSTAN)', cols));
+      chunks.push(CMD.BOLD_OFF);
     } else {
-      pushLines(formatTwoColumnLine('Est. Selesai:', formatDateTimeID(order.estimated_completion), cols));
+      chunks.push(CMD.BOLD_ON);
+      pushLines(formatTwoColumnLine('Est.  :', estSession.display, cols));
+      chunks.push(CMD.BOLD_OFF);
     }
     pushLine(divider);
 
-    // Rincian Layanan
     chunks.push(CMD.BOLD_ON);
-    pushLine(order.is_instant_order ? 'RINCIAN ITEM' : 'RINCIAN LAYANAN');
+    pushLines(wrapTextLines(`${order.customer_name} (..${last4})`, cols));
+    pushLines(wrapTextLines(`BAYAR: ${paymentStatusText}`, cols));
     chunks.push(CMD.BOLD_OFF);
+    pushLine(divider);
 
+    // Rincian Item
     for (const item of order.order_items || []) {
       const qtyStr =
         item.service_type === 'kilo' && item.weight_kg
-          ? `${item.weight_kg} kg x ${formatRp(item.service_price)}`
-          : `${item.quantity}x ${formatRp(item.service_price)}`;
+          ? `${item.weight_kg} kg x @ ${formatRp(item.service_price)}`
+          : `${item.quantity} x @ ${formatRp(item.service_price)}`;
       pushLines(wrapTextLines(item.service_name, cols));
       pushLines(formatTwoColumnLine(`  ${qtyStr}`, formatRp(item.line_total), cols));
     }
 
     pushLine(divider);
-    if (!order.is_instant_order) {
-      pushLines(formatTwoColumnLine('Parfum:', order.perfume || 'Standar', cols));
-      if (order.initial_condition_notes) {
-        pushLines(wrapTextLines(`Catatan: ${order.initial_condition_notes}`, cols));
-      }
+    if (
+      !order.is_instant_order &&
+      order.perfume &&
+      order.perfume.trim().toLowerCase() !== 'tanpa parfum'
+    ) {
+      pushLines(formatTwoColumnLine('Parfum:', order.perfume, cols));
       pushLine(divider);
     }
 
@@ -333,83 +450,67 @@ export function buildOrderReceiptEscPosBytes(
     }
 
     chunks.push(CMD.BOLD_ON);
-    pushLines(formatTwoColumnLine('TOTAL TAGIHAN', formatRp(order.total_amount), cols));
+    pushLines(formatTwoColumnLine('TOTAL', formatRp(order.total_amount), cols));
     chunks.push(CMD.BOLD_OFF);
 
-    pushLines(formatTwoColumnLine('Status Bayar', paymentStatusText, cols));
-    if (order.payment_method) {
-      pushLines(formatTwoColumnLine('Metode Bayar', formatPaymentMethodLabel(order.payment_method), cols));
-    }
-    if (paidAmount > 0) {
-      pushLines(
-        formatTwoColumnLine(
-          order.payment_status === 'down_payment' ? 'Nominal DP' : 'Dibayar',
-          formatRp(paidAmount),
-          cols
-        )
-      );
-    }
-    if (order.payment_method === 'cash' && order.cash_received) {
-      pushLines(formatTwoColumnLine('Uang Tunai', formatRp(order.cash_received), cols));
+    if (hasCashDetails && rawCash !== null) {
+      pushLines(formatTwoColumnLine('Bayar (Cash)', formatRp(rawCash), cols));
       pushLines(formatTwoColumnLine('Kembalian', formatRp(cashChange), cols));
     }
     if (remaining > 0) {
+      if (order.payment_status === 'down_payment' && paidAmount > 0) {
+        pushLines(formatTwoColumnLine('DP Dibayar', formatRp(paidAmount), cols));
+      }
       chunks.push(CMD.BOLD_ON);
-      pushLines(formatTwoColumnLine('SISA BAYAR', formatRp(remaining), cols));
+      pushLines(formatTwoColumnLine('SISA TAGIHAN', formatRp(remaining), cols));
       chunks.push(CMD.BOLD_OFF);
     }
-
-    pushLine(divider);
-
-    // Footer singkat + catatan pengambilan
-    const termsText = (store.receipt_terms || DEFAULT_RECEIPT_TERMS).trim();
-    pushLines(wrapTextLines(termsText, cols));
-    pushLine('');
-    chunks.push(CMD.ALIGN_CENTER, CMD.BOLD_ON);
-    pushLines(wrapTextLines('Terima kasih telah mencuci di Laundry Pro 88', cols));
-    chunks.push(CMD.BOLD_OFF, CMD.ALIGN_LEFT);
-  };
-
-  const appendLabelSection = () => {
-    const servicesSummary = (order.order_items || [])
-      .map((item) => {
-        const qtyStr =
-          item.service_type === 'kilo' && item.weight_kg
-            ? `${item.weight_kg} kg`
-            : `${item.quantity}x`;
-        return `${item.service_name} (${qtyStr})`;
-      })
-      .join(', ');
-
-    chunks.push(CMD.ALIGN_CENTER, CMD.BOLD_ON);
-    pushLine(thickDivider);
-    pushLine('LABEL PRODUKSI / KERANJANG');
-    chunks.push(CMD.SIZE_DOUBLE);
-    pushLine(code);
-    chunks.push(CMD.SIZE_NORMAL);
-    pushLines(wrapTextLines(`${order.customer_name} (..${last4})`, cols));
-    chunks.push(CMD.BOLD_OFF, CMD.ALIGN_LEFT);
-    pushLine(divider);
     chunks.push(CMD.BOLD_ON);
-    pushLines(formatTwoColumnLine('JUMLAH PCS:', finalPcs !== null ? `${finalPcs} PCS` : '____ PCS', cols));
+    pushLines(formatTwoColumnLine('Status', statusFinalLine, cols));
     chunks.push(CMD.BOLD_OFF);
-    pushLines(wrapTextLines(`Layanan: ${servicesSummary || '-'}`, cols));
-    pushLines(wrapTextLines(`Parfum: ${order.perfume || 'Standar'}`, cols));
-    pushLines(formatTwoColumnLine('Est. Selesai:', formatDateTimeID(order.estimated_completion), cols));
-    pushLine(thickDivider);
+
+    pushLine(divider);
+
+    // S&K Hemat Kertas (3 poin) atau S&K Lengkap (8 poin) / Self Service (3 poin)
+    const termsLines = order.is_instant_order
+      ? SELF_SERVICE_TERMS_3_POINTS
+      : options.includeFullTerms
+        ? (store.receipt_terms || DEFAULT_RECEIPT_TERMS).trim().split('\n')
+        : [...COMPACT_RECEIPT_TERMS_3_POINTS, '*S&K lengkap 8 poin ada di WA.'];
+    for (const tLine of termsLines) {
+      pushLines(wrapTextLines(tLine, cols));
+    }
+    pushLine(divider);
+    chunks.push(CMD.ALIGN_CENTER, CMD.BOLD_ON);
+    pushLines(wrapTextLines('Terima Kasih - Laundry Pro 88', cols));
+    chunks.push(CMD.BOLD_OFF);
+    pushLines(wrapTextLines(`IG: ${igHandle}`, cols));
+    chunks.push(CMD.ALIGN_LEFT);
   };
 
   if (mode === 'receipt_only') {
     appendReceiptSection();
-  } else if (mode === 'label_only') {
-    appendLabelSection();
-  } else {
-    appendReceiptSection();
+    chunks.push(CMD.FEED_4, CMD.CUT_PARTIAL);
+    return concatBytes(chunks);
+  }
+
+  const bags = buildProductionBags(order, { closeHour: store.close_hour });
+  if (mode === 'label_only') {
+    if (bags.length === 0) {
+      chunks.push(CMD.FEED_3);
+      return concatBytes(chunks);
+    }
+    return buildProductionBagsEscPosBytes(bags, store.name || 'Laundry Pro 88', paperWidth);
+  }
+
+  // mode === 'both'
+  appendReceiptSection();
+  if (bags.length > 0) {
     chunks.push(CMD.FEED_3, CMD.ALIGN_CENTER);
     pushLine('- - - POTONG DI SINI - - -');
-    chunks.push(CMD.ALIGN_LEFT);
-    pushLine('');
-    appendLabelSection();
+    chunks.push(CMD.ALIGN_LEFT, CMD.CUT_PARTIAL);
+    const bagBytes = buildProductionBagsEscPosBytes(bags, store.name || 'Laundry Pro 88', paperWidth);
+    return concatBytes([...chunks, bagBytes]);
   }
 
   chunks.push(CMD.FEED_4, CMD.CUT_PARTIAL);

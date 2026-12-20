@@ -510,7 +510,9 @@ export const ImportServicesExcelModal: React.FC<ImportServicesExcelModalProps> =
           continue;
         }
 
-        const payload = {
+        // Preserve existing routing flags (skip_washer, skip_iron, is_addon, kasir_does_ironing, skip_production)
+        // on 6-column Excel UPDATE so price/detail imports NEVER reset Owner's routing configuration!
+        const basePayload = {
           store_id: row.storeId,
           name: row.name,
           description: row.description || null,
@@ -534,7 +536,7 @@ export const ImportServicesExcelModal: React.FC<ImportServicesExcelModalProps> =
           if (duplicatePolicy === 'update') {
             const { error } = await supabase
               .from('services')
-              .update(payload as any)
+              .update(basePayload as any)
               .eq('id', row.existingId)
               .eq('store_id', row.storeId);
             if (error) throw error;
@@ -543,7 +545,7 @@ export const ImportServicesExcelModal: React.FC<ImportServicesExcelModalProps> =
             skipped++;
           }
         } else {
-          const { error } = await supabase.from('services').insert(payload as any);
+          const { error } = await supabase.from('services').insert(basePayload as any);
           if (error) throw error;
           inserted++;
         }

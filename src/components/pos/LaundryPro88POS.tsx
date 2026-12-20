@@ -57,6 +57,7 @@ import {
   resolveCartRouting,
   resolveServiceRoutingFlags,
 } from '@/utils/orderRouting';
+import { computeEstimatedSessionWIB } from '@/utils/estimatedSession';
 import {
   normalizeCategoryKey,
   resolveDynamicServiceCategoryName,
@@ -108,6 +109,7 @@ export const LaundryPro88POS: React.FC = () => {
   );
   const [conditionFlags, setConditionFlags] = useState<string[]>([]);
   const [customConditionNote, setCustomConditionNote] = useState('');
+  const [totalQtyPcsInput, setTotalQtyPcsInput] = useState<string>('');
 
   // Step 3: Discount (% or Rp)
   const [discountType, setDiscountType] = useState<DiscountType>('percent');
@@ -150,7 +152,24 @@ export const LaundryPro88POS: React.FC = () => {
     [cart, allCategories]
   );
   const isPureInstantCart = cartRouting.routeKind === 'instant';
+  const isAddonOnlyInvalid = cartRouting.routeKind === 'addon_only_invalid';
+  const isInstantWithDelivery = cartRouting.routeKind === 'instant_with_delivery';
   const isMixedCart = cartRouting.hasInstantOrAddonItems && cartRouting.hasLaundryItems;
+
+  const estimatedSessionPreview = useMemo(() => {
+    if (isPureInstantCart) return 'SELESAI (Transaksi Instan)';
+    return computeEstimatedSessionWIB({
+      orderDate: new Date(),
+      estimatedCompletion: new Date(estimatedCompletion),
+      closeHour: currentStore?.store_close_hour,
+      isInstantOrder: false,
+    }).display;
+  }, [isPureInstantCart, estimatedCompletion, currentStore?.store_close_hour]);
+
+  const parsedTotalQtyPcs = parseInt(totalQtyPcsInput, 10);
+  const hasValidTotalQtyPcs =
+    !cartRouting.requiresPcs ||
+    (Number.isInteger(parsedTotalQtyPcs) && parsedTotalQtyPcs > 0);
 
   // Pure instant cart always defaults directly to Lunas (completed)
   useEffect(() => {
@@ -334,6 +353,7 @@ export const LaundryPro88POS: React.FC = () => {
     setPerfume(dynamicPerfumes[0] || PERFUME_OPTIONS[0]);
     setConditionFlags([]);
     setCustomConditionNote('');
+    setTotalQtyPcsInput('');
     setDiscountInput('');
     setPaymentStatus('completed');
     setPaymentMethod(activePaymentMethods[0]?.id || 'cash');
@@ -363,6 +383,16 @@ export const LaundryPro88POS: React.FC = () => {
       toast.error('Pilih minimal satu layanan atau produk');
       return;
     }
+    if (isAddonOnlyInvalid) {
+      toast.error(
+        'Order tidak boleh hanya berisi item Add-on / Ongkir (Delivery Pickup). Tambahkan minimal 1 layanan inti atau produk instan.'
+      );
+      return;
+    }
+    if (cartRouting.requiresPcs && !hasValidTotalQtyPcs) {
+      toast.error('Jumlah Total Potong Pakaian (pcs) wajib diisi minimal 1 pcs.');
+      return;
+    }
     if (isPureInstantCart && paymentStatus !== 'completed') {
       toast.error('Transaksi Instan (Self Service / Minuman) wajib dibayar Lunas');
       return;
@@ -384,9 +414,21 @@ export const LaundryPro88POS: React.FC = () => {
       const instantPaidComplete = isPureInstantCart && paymentStatus === 'completed';
       const initialExecStatus = instantPaidComplete
         ? 'completed'
-        : cartRouting.routeKind === 'direct_setrika'
-          ? 'dryer_done'
-          : 'in_queue';
+        : isInstantWithDelivery
+          ? 'ready_for_pickup'
+          : cartRouting.routeKind === 'direct_setrika'
+            ? 'dryer_done'
+            : 'in_queue';
+      const resolvedTotalQtyPcs =
+        cartRouting.requiresPcs && Number.isInteger(parsedTotalQtyPcs) && parsedTotalQtyPcs > 0
+          ? parsedTotalQtyPcs
+          : null;
+      const recordedCashReceived =
+        paymentStatus !== 'pending' && isCashPayment && cashReceivedNum > 0
+          ? cashReceivedNum
+          : null;
+      const recordedChangeAmount =
+        recordedCashReceived !== null ? Math.max(0, recordedCashReceived - amountDueNow) : null;
 
       const { data: insertedOrder, error: orderError } = await supabase
         .from('orders')
@@ -410,11 +452,12 @@ export const LaundryPro88POS: React.FC = () => {
           skip_iron: cartRouting.skipIron,
           kasir_does_ironing: cartRouting.kasirDoesIroning,
           is_non_ironing_setrika: cartRouting.isNonIroningSetrika,
+          total_qty_pcs: resolvedTotalQtyPcs,
           payment_status: paymentStatus,
           payment_method: paymentStatus === 'pending' ? null : paymentMethod,
           payment_amount: amountDueNow,
-          cash_received:
-            paymentStatus !== 'pending' && isCashPayment ? cashReceivedNum : null,
+          cash_received: recordedCashReceived,
+          change_amount: recordedChangeAmount,
           perfume: isPureInstantCart ? null : perfume,
           initial_condition_notes: isPureInstantCart ? null : combinedConditionNotes || null,
           washer_pcs: null,
@@ -772,6 +815,38 @@ export const LaundryPro88POS: React.FC = () => {
               </div>
             ) : (
               <>
+                {isAddonOnlyInvalid && (
+                  <div className="rounded-xl border-2 border-rose-300 bg-rose-50 p-3 text-xs font-bold text-rose-900">
+                    Order tidak boleh hanya berisi item Add-on / Ongkir (Delivery Pickup). Tambahkan minimal 1 layanan inti atau produk instan.
+                  </div>
+                )}
+
+                {isInstantWithDelivery && (
+                  <div className="rounded-xl border border-emerald-300 bg-emerald-50/80 p-3 text-xs text-emerald-950">
+                    <b>Instan + Delivery Pickup:</b> Pesanan diarahkan langsung ke <b>Siap Diambil di Rak</b> (siap diantar tanpa wajib hitung pcs).
+                  </div>
+                )}
+
+                {cartRouting.requiresPcs && (
+                  <div className="rounded-xl border-2 border-blue-200 bg-blue-50/50 p-3 space-y-1.5">
+                    <Label htmlFor="total-qty-pcs" className="text-xs font-extrabold text-blue-950">
+                      Jumlah Total Potong Pakaian / Item (pcs) *
+                    </Label>
+                    <Input
+                      id="total-qty-pcs"
+                      type="number"
+                      min={1}
+                      value={totalQtyPcsInput}
+                      onChange={(e) => setTotalQtyPcsInput(e.target.value)}
+                      placeholder="Wajib diisi (contoh: 12)"
+                      className="h-11 max-w-xs bg-white font-bold text-base"
+                    />
+                    <p className="text-[11px] text-blue-900/80">
+                      Tercatat sebagai kontrol internal &amp; dicetak pada Label Produksi (tidak dikirim ke WA pelanggan).
+                    </p>
+                  </div>
+                )}
+
                 {cartRouting.routeKind === 'direct_setrika' && (
                   <div className="rounded-xl border border-purple-200 bg-purple-50/80 p-3 text-xs text-purple-950">
                     <b>Jalur Langsung Bagian Setrika:</b> Pesanan otomatis masuk ke antrean{' '}
@@ -831,15 +906,20 @@ export const LaundryPro88POS: React.FC = () => {
                 <div className="space-y-1.5">
                   <Label htmlFor="est-completion" className="text-xs font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1.5">
                     <CalendarClock className="h-3.5 w-3.5 text-blue-600" />
-                    Estimasi Selesai
+                    Estimasi Selesai (2 Sesi WIB: 14.00 / 20.00)
                   </Label>
-                  <Input
-                    id="est-completion"
-                    type="datetime-local"
-                    value={estimatedCompletion}
-                    onChange={(e) => setEstimatedCompletion(e.target.value)}
-                    className="max-w-xs"
-                  />
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <Input
+                      id="est-completion"
+                      type="datetime-local"
+                      value={estimatedCompletion}
+                      onChange={(e) => setEstimatedCompletion(e.target.value)}
+                      className="max-w-xs"
+                    />
+                    <Badge className="bg-blue-100 text-blue-900 border border-blue-300 font-bold text-xs py-1 px-2.5">
+                      Tampil di Nota: {estimatedSessionPreview}
+                    </Badge>
+                  </div>
                 </div>
 
                 {/* Initial Condition Notes */}
@@ -1207,7 +1287,14 @@ export const LaundryPro88POS: React.FC = () => {
             <Button
               type="button"
               size="lg"
-              disabled={submitting || !selectedCustomer || cart.length === 0 || isCashShort}
+              disabled={
+                submitting ||
+                !selectedCustomer ||
+                cart.length === 0 ||
+                isAddonOnlyInvalid ||
+                !hasValidTotalQtyPcs ||
+                isCashShort
+              }
               onClick={handleSubmitOrder}
               className={`w-full h-14 text-base font-extrabold rounded-xl shadow-md ${
                 isPureInstantCart
@@ -1242,6 +1329,12 @@ export const LaundryPro88POS: React.FC = () => {
           name: currentStore.store_name,
           address: currentStore.store_address,
           phone: currentStore.store_phone,
+          logo_url: currentStore.store_logo_url,
+          receipt_terms: currentStore.store_receipt_terms,
+          open_hour: currentStore.store_open_hour,
+          close_hour: currentStore.store_close_hour,
+          instagram_handle: currentStore.store_instagram_handle,
+          google_review_url: currentStore.store_google_review_url,
         }}
         title={
           createdOrder?.is_instant_order

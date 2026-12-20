@@ -137,7 +137,8 @@ describe('Instant Transaction Path (Self Service & Minuman)', () => {
         phone: '081288010001',
       });
       const text = new TextDecoder().decode(escPosBytes);
-      expect(text).toContain('SELESAI (Instan)');
+      expect(text).toContain('SELF SERVICE (INSTAN)');
+      expect(text).toContain('LUNAS / SELESAI');
       expect(text).not.toContain('LABEL PRODUKSI');
       expect(text).not.toContain('Parfum:');
       expect(text).not.toContain('Est. Selesai:');

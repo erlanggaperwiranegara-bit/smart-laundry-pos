@@ -68,6 +68,7 @@ import {
   type PaymentMethod88,
 } from '@/types/laundryPro88';
 import {
+  getOrderItemTypeBadges,
   isOrderDirectSetrika,
   isOrderKasirDoesIroning,
   isOrderKasirOnly,
@@ -248,8 +249,19 @@ export const KasirHomeView: React.FC = () => {
     toast.success(`${getOrderDisplayCode(order)} masuk Proses Washer (${washerPcs} pcs).`);
   };
 
+  const buildCurrentStoreWAMeta = () => ({
+    name: currentStore?.store_name || 'Laundry Pro 88',
+    address: currentStore?.store_address ?? null,
+    phone: currentStore?.store_phone ?? null,
+    open_hour: currentStore?.store_open_hour ?? null,
+    close_hour: currentStore?.store_close_hour ?? null,
+    instagram_handle: currentStore?.store_instagram_handle ?? null,
+    google_review_url: currentStore?.store_google_review_url ?? null,
+    cashier_name: user?.full_name || null,
+  });
+
   const handleSendWashingWA = async (order: LaundryOrder88) => {
-    const msg = buildWashingWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    const msg = buildWashingWAMessage(order, buildCurrentStoreWAMeta());
     window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
     await updateOrder(order, { wa_washed_sent: true });
     toast.success(`WA "Sedang Dicuci" dibuka untuk ${order.customer_name}`);
@@ -305,7 +317,7 @@ export const KasirHomeView: React.FC = () => {
   };
 
   const handleSendIroningWA = async (order: LaundryOrder88) => {
-    const msg = buildIroningWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    const msg = buildIroningWAMessage(order, buildCurrentStoreWAMeta());
     window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
     const sentAt = new Date().toISOString();
     try {
@@ -322,7 +334,7 @@ export const KasirHomeView: React.FC = () => {
   };
 
   const handleSendReadyWA = async (order: LaundryOrder88) => {
-    const msg = buildReadyPickupWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    const msg = buildReadyPickupWAMessage(order, buildCurrentStoreWAMeta());
     window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
     await updateOrder(order, { wa_ready_sent: true });
     toast.success(`WA "Siap Diambil" dibuka untuk ${order.customer_name}`);
@@ -769,9 +781,20 @@ export const KasirHomeView: React.FC = () => {
                           )}
                           {isOrderDirectSetrika(order) && (
                             <Badge className="bg-purple-100 text-purple-900 border border-purple-300 text-xs font-bold">
-                              {isOrderNonIroningSetrika(order) ? 'Proses Bersih (Non-Setrika)' : 'Langsung Setrika'}
+                              {isOrderNonIroningSetrika(order) ? 'Perawatan Non-Pakaian' : 'Langsung Setrika'}
                             </Badge>
                           )}
+                          {getOrderItemTypeBadges(order)
+                            .filter((b) => b.label !== 'Kasir: Cuci & Setrika')
+                            .map((b) => (
+                              <Badge
+                                key={b.label}
+                                variant="outline"
+                                className="text-[11px] font-bold bg-slate-50 text-slate-800 border-slate-300"
+                              >
+                                {b.label}
+                              </Badge>
+                            ))}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
@@ -881,25 +904,27 @@ export const KasirHomeView: React.FC = () => {
 
                         {order.execution_status === 'washer' && (
                           <>
-                            <Button
-                              type="button"
-                              onClick={() => void handleSendWashingWA(order)}
-                              variant={order.wa_washed_sent ? 'outline' : 'default'}
-                              className={`h-12 px-4 text-sm font-bold rounded-xl ${
-                                order.wa_washed_sent
-                                  ? 'border-emerald-400 text-emerald-800'
-                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                              }`}
-                            >
-                              <MessageCircle className="h-5 w-5 mr-2" />
-                              {order.wa_washed_sent
-                                ? isOrderKasirDoesIroning(order)
-                                  ? 'WA Sedang Diproses ✓'
-                                  : 'WA Sedang Dicuci ✓'
-                                : isOrderKasirDoesIroning(order)
-                                  ? 'Kirim WA: Sedang Diproses'
-                                  : 'Kirim WA: Sedang Dicuci'}
-                            </Button>
+                            {!order.skip_washer && (
+                              <Button
+                                type="button"
+                                onClick={() => void handleSendWashingWA(order)}
+                                variant={order.wa_washed_sent ? 'outline' : 'default'}
+                                className={`h-12 px-4 text-sm font-bold rounded-xl ${
+                                  order.wa_washed_sent
+                                    ? 'border-emerald-400 text-emerald-800'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                }`}
+                              >
+                                <MessageCircle className="h-5 w-5 mr-2" />
+                                {order.wa_washed_sent
+                                  ? isOrderKasirDoesIroning(order)
+                                    ? 'WA Sedang Diproses ✓'
+                                    : 'WA Sedang Dicuci ✓'
+                                  : isOrderKasirDoesIroning(order)
+                                    ? 'Kirim WA: Sedang Diproses'
+                                    : 'Kirim WA: Sedang Dicuci'}
+                              </Button>
+                            )}
                             <Button
                               type="button"
                               onClick={() => setDryerOrder(order)}
@@ -1062,6 +1087,12 @@ export const KasirHomeView: React.FC = () => {
           name: currentStore?.store_name || 'Laundry Pro 88',
           address: currentStore?.store_address,
           phone: currentStore?.store_phone,
+          logo_url: currentStore?.store_logo_url,
+          receipt_terms: currentStore?.store_receipt_terms,
+          open_hour: currentStore?.store_open_hour,
+          close_hour: currentStore?.store_close_hour,
+          instagram_handle: currentStore?.store_instagram_handle,
+          google_review_url: currentStore?.store_google_review_url,
         }}
         title="Output Nota WA, Struk Thermal & Stiker Produksi"
       />

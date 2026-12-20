@@ -512,6 +512,7 @@ export interface IroningSummaryExportRow {
   paket4KgCount: number;
   paket7KgCount: number;
   satuanPcsCount: number;
+  nonClothingPcsCount?: number;
   kiloanLainKg: number;
   estimatedTotalKg: number;
   avgDurationMinutes: number;
@@ -534,8 +535,11 @@ export async function exportIroningProductivityToExcel(params: {
   const hasKiloanLain =
     params.summaryRows.some((r) => r.kiloanLainKg > 0) ||
     params.detailLogs.some((l) => resolveIroningLogBreakdown(l).kiloanLainKg > 0);
+  const hasNonClothing =
+    params.summaryRows.some((r) => (r.nonClothingPcsCount || 0) > 0) ||
+    params.detailLogs.some((l) => resolveIroningLogBreakdown(l).nonClothingPcsCount > 0);
 
-  // Sheet 1: Rekap per Penyetrika (Kolom Terpisah: Paket 4 kg, Paket 7 kg, Satuan pcs, Est. Total kg)
+  // Sheet 1: Rekap per Penyetrika (Kolom Terpisah: Paket 4 kg, Paket 7 kg, Satuan Pakaian, Non-Pakaian, Est. Total kg)
   const s1 = workbook.addWorksheet('Rekap Kinerja Setrika');
   const s1Cols: Array<{ key: string; width: number }> = [
     { key: 'staffName', width: 26 },
@@ -543,7 +547,8 @@ export async function exportIroningProductivityToExcel(params: {
     { key: 'orderCount', width: 13 },
     { key: 'paket4', width: 14 },
     { key: 'paket7', width: 14 },
-    { key: 'satuan', width: 15 },
+    { key: 'satuan', width: 18 },
+    ...(hasNonClothing ? [{ key: 'nonClothing', width: 24 }] : []),
     ...(hasKiloanLain ? [{ key: 'kiloanLain', width: 17 }] : []),
     { key: 'estTotalKg', width: 17 },
     { key: 'avgDuration', width: 20 },
@@ -551,7 +556,8 @@ export async function exportIroningProductivityToExcel(params: {
   ];
   s1.columns = s1Cols;
 
-  const lastColLetter = hasKiloanLain ? 'J' : 'I';
+  const colCount = s1Cols.length;
+  const lastColLetter = String.fromCharCode(64 + colCount);
   s1.mergeCells(`A1:${lastColLetter}1`);
   s1.getCell('A1').value = 'LAUNDRY PRO 88 — REKAP KINERJA PENYETRIKA';
   s1.getCell('A1').font = { bold: true, size: 14, color: { argb: 'FF581C87' } };
@@ -567,7 +573,8 @@ export async function exportIroningProductivityToExcel(params: {
     'Jml Order',
     'Paket 4 kg',
     'Paket 7 kg',
-    'Satuan (pcs)',
+    'Satuan Pakaian (pcs)',
+    ...(hasNonClothing ? ['Non-Pakaian (Sepatu/Tas/Sandal)'] : []),
     ...(hasKiloanLain ? ['Kiloan Lain (kg)'] : []),
     'Est. Total (kg)',
     'Rata-rata Durasi (mnt)',
@@ -580,6 +587,7 @@ export async function exportIroningProductivityToExcel(params: {
   let grandP4 = 0;
   let grandP7 = 0;
   let grandSatuan = 0;
+  let grandNonClothing = 0;
   let grandLain = 0;
   let grandEstKg = 0;
 
@@ -588,6 +596,7 @@ export async function exportIroningProductivityToExcel(params: {
     grandP4 += r.paket4KgCount;
     grandP7 += r.paket7KgCount;
     grandSatuan += r.satuanPcsCount;
+    grandNonClothing += Number(r.nonClothingPcsCount || 0);
     grandLain += r.kiloanLainKg;
     grandEstKg += r.estimatedTotalKg;
 
@@ -598,6 +607,7 @@ export async function exportIroningProductivityToExcel(params: {
       paket4: Math.round(r.paket4KgCount * 100) / 100,
       paket7: Math.round(r.paket7KgCount * 100) / 100,
       satuan: Math.round(r.satuanPcsCount),
+      ...(hasNonClothing ? { nonClothing: Math.round(Number(r.nonClothingPcsCount || 0)) } : {}),
       ...(hasKiloanLain ? { kiloanLain: Math.round(r.kiloanLainKg * 100) / 100 } : {}),
       estTotalKg: Math.round(r.estimatedTotalKg * 100) / 100,
       avgDuration: Math.round(r.avgDurationMinutes),
@@ -607,6 +617,7 @@ export async function exportIroningProductivityToExcel(params: {
     row.getCell('paket4').alignment = { horizontal: 'center' };
     row.getCell('paket7').alignment = { horizontal: 'center' };
     row.getCell('satuan').alignment = { horizontal: 'center' };
+    if (hasNonClothing) row.getCell('nonClothing').alignment = { horizontal: 'center' };
     if (hasKiloanLain) row.getCell('kiloanLain').alignment = { horizontal: 'right' };
     row.getCell('estTotalKg').alignment = { horizontal: 'right' };
     row.getCell('avgDuration').alignment = { horizontal: 'center' };
@@ -620,6 +631,7 @@ export async function exportIroningProductivityToExcel(params: {
       paket4: Math.round(grandP4 * 100) / 100,
       paket7: Math.round(grandP7 * 100) / 100,
       satuan: Math.round(grandSatuan),
+      ...(hasNonClothing ? { nonClothing: Math.round(grandNonClothing) } : {}),
       ...(hasKiloanLain ? { kiloanLain: Math.round(grandLain * 100) / 100 } : {}),
       estTotalKg: Math.round(grandEstKg * 100) / 100,
       avgDuration: '',
@@ -630,6 +642,7 @@ export async function exportIroningProductivityToExcel(params: {
     totalRow.getCell('paket4').alignment = { horizontal: 'center' };
     totalRow.getCell('paket7').alignment = { horizontal: 'center' };
     totalRow.getCell('satuan').alignment = { horizontal: 'center' };
+    if (hasNonClothing) totalRow.getCell('nonClothing').alignment = { horizontal: 'center' };
     if (hasKiloanLain) totalRow.getCell('kiloanLain').alignment = { horizontal: 'right' };
     totalRow.getCell('estTotalKg').alignment = { horizontal: 'right' };
     totalRow.eachCell((cell) => {
@@ -647,7 +660,8 @@ export async function exportIroningProductivityToExcel(params: {
     { header: 'Nama Pelanggan', key: 'customerName', width: 24 },
     { header: 'Paket 4 kg', key: 'paket4', width: 13 },
     { header: 'Paket 7 kg', key: 'paket7', width: 13 },
-    { header: 'Satuan (pcs)', key: 'satuan', width: 14 },
+    { header: 'Satuan Pakaian (pcs)', key: 'satuan', width: 18 },
+    ...(hasNonClothing ? [{ header: 'Non-Pakaian (Sepatu/Tas/Sandal)', key: 'nonClothing', width: 24 }] : []),
     ...(hasKiloanLain ? [{ header: 'Kiloan Lain (kg)', key: 'kiloanLain', width: 16 }] : []),
     { header: 'Est. Total (kg)', key: 'estTotalKg', width: 15 },
     { header: 'Durasi (menit)', key: 'duration', width: 15 },
@@ -672,6 +686,7 @@ export async function exportIroningProductivityToExcel(params: {
       paket4: b.paket4KgCount,
       paket7: b.paket7KgCount,
       satuan: b.satuanPcsCount,
+      ...(hasNonClothing ? { nonClothing: b.nonClothingPcsCount } : {}),
       ...(hasKiloanLain ? { kiloanLain: b.kiloanLainKg } : {}),
       estTotalKg: b.estimatedTotalKg,
       duration: Math.round(Number(log.duration_minutes || 0)),
@@ -680,6 +695,7 @@ export async function exportIroningProductivityToExcel(params: {
     row.getCell('paket4').alignment = { horizontal: 'center' };
     row.getCell('paket7').alignment = { horizontal: 'center' };
     row.getCell('satuan').alignment = { horizontal: 'center' };
+    if (hasNonClothing) row.getCell('nonClothing').alignment = { horizontal: 'center' };
     if (hasKiloanLain) row.getCell('kiloanLain').alignment = { horizontal: 'right' };
     row.getCell('estTotalKg').alignment = { horizontal: 'right' };
     row.getCell('duration').alignment = { horizontal: 'center' };

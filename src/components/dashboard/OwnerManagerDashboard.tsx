@@ -369,8 +369,17 @@ export const OwnerManagerDashboard: React.FC = () => {
   }, [orders]);
 
   const handleSendStaleReminder = (order: LaundryOrder88, days: number) => {
-    const storeName = getBranchNameById(order.store_id);
-    const msg = buildOverdueRackReminderWAMessage(order, storeName, days);
+    const matched = userStores.find((s) => s.store_id === order.store_id) || currentStore;
+    const storeMeta = {
+      name: matched?.store_name || getBranchNameById(order.store_id),
+      address: matched?.store_address ?? null,
+      phone: matched?.store_phone ?? null,
+      open_hour: matched?.store_open_hour ?? null,
+      close_hour: matched?.store_close_hour ?? null,
+      instagram_handle: matched?.store_instagram_handle ?? null,
+      google_review_url: matched?.store_google_review_url ?? null,
+    };
+    const msg = buildOverdueRackReminderWAMessage(order, storeMeta, days);
     window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
     toast.success(`Membuka WA pengingat untuk ${order.customer_name} (${getOrderDisplayCode(order)})`);
   };

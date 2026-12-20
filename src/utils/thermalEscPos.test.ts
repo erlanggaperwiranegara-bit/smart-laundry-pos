@@ -2,6 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import {
   THERMAL_PRINTER_STORAGE_KEY,
   buildOrderReceiptEscPosBytes,
+  buildProductionBagsEscPosBytes,
   buildRawBtUrl,
   buildTestPrintEscPosBytes,
   formatTwoColumnLine,
@@ -10,6 +11,7 @@ import {
   savePrinterSettings,
   type ThermalPrinterSettings,
 } from '@/utils/thermalEscPos';
+import { buildProductionBags } from '@/utils/productionBags';
 import type { LaundryOrder88 } from '@/types/laundryPro88';
 
 function decodeBytes(bytes: Uint8Array): string {
@@ -37,10 +39,12 @@ const sampleOrder: LaundryOrder88 = {
   payment_method: 'cash',
   payment_amount: 20000,
   cash_received: 50000,
+  change_amount: 30000,
   perfume: 'Sakura Blossom',
+  total_qty_pcs: 14,
   washer_pcs: 14,
-  estimated_completion: '2026-12-21T10:00:00.000Z',
-  created_at: '2026-12-19T03:00:00.000Z',
+  estimated_completion: '2026-12-21T15:00:00+07:00',
+  created_at: '2026-12-19T15:00:00+07:00',
   order_items: [
     {
       service_name: '7KG CUCI SETRIKA',
@@ -48,6 +52,9 @@ const sampleOrder: LaundryOrder88 = {
       quantity: 1,
       line_total: 35000,
       service_type: 'unit',
+      package_weight_kg: 7,
+      skip_washer: false,
+      skip_iron: false,
     },
     {
       service_name: 'BEDCOVER SINGLE',
@@ -55,11 +62,13 @@ const sampleOrder: LaundryOrder88 = {
       quantity: 1,
       line_total: 20000,
       service_type: 'unit',
+      skip_washer: false,
+      skip_iron: true,
     },
   ],
 };
 
-describe('thermalEscPos utilities (58mm/80mm + RawBT + localStorage)', () => {
+describe('thermalEscPos utilities (58mm/80mm Plain Thermal + Opsi 2 Bags + RawBT)', () => {
   beforeEach(() => {
     localStorage.removeItem(THERMAL_PRINTER_STORAGE_KEY);
   });
@@ -73,13 +82,16 @@ describe('thermalEscPos utilities (58mm/80mm + RawBT + localStorage)', () => {
     expect(line80[0].length).toBe(48);
   });
 
-  it('generates ESC/POS receipt with LAUNDRY PRO 88 header, cashier, items, payment & footer', () => {
+  it('generates clean plain 58mm ESC/POS receipt with dynamic CAB, 2-session WIB, Cash/Kembalian, compact 3-pt S&K, & IG', () => {
     const bytes = buildOrderReceiptEscPosBytes(
       sampleOrder,
       {
         name: 'Laundry Pro 88 - Pekayon',
-        address: 'Jl. Raya Pekayon No. 88',
-        phone: '081288010001',
+        address: 'Jl. Raya Pekayon No. 88, Bekasi Selatan',
+        phone: '0852-8101-0388',
+        open_hour: '07:00',
+        close_hour: '21:00',
+        instagram_handle: '@laundrypro88',
       },
       { paperWidth: 58, mode: 'receipt_only', cashierName: 'Sumi' }
     );
@@ -89,21 +101,39 @@ describe('thermalEscPos utilities (58mm/80mm + RawBT + localStorage)', () => {
 
     const text = decodeBytes(bytes);
     expect(text).toContain('LAUNDRY PRO 88');
-    expect(text).toContain('Laundry Pro 88 - Pekayon');
+    expect(text).toContain('CAB. PEKAYON');
     expect(text).toContain('PKY-042');
     expect(text).toContain('Sumi');
     expect(text).toContain('Ibu Sari Dewi');
-    expect(text).toContain('081234564821');
+    expect(text).toContain('..4821');
     expect(text).toContain('7KG CUCI SETRIKA');
     expect(text).toContain('BEDCOVER SINGLE');
-    expect(text).toContain('TOTAL TAGIHAN');
-    expect(text).toContain('DP (BELUM LUNAS)');
-    expect(text).toContain('SISA BAYAR');
+    expect(text).toContain('TOTAL');
+    expect(text).toContain('DP Dibayar');
+    expect(text).toContain('BELUM LUNAS');
+    expect(text).toContain('SISA TAGIHAN');
     expect(text).toContain('Rp 30.000');
-    expect(text.replace(/\n/g, ' ')).toContain('Terima kasih telah mencuci di Laundry Pro 88');
+    expect(text).toContain('Bayar (Cash)');
+    expect(text).toContain('Kembalian');
+    expect(text).toContain('Sesi 20.00');
+    expect(text).toContain('Terima Kasih - Laundry Pro 88');
+    expect(text).toContain('@laundrypro88');
+    expect(text).toContain('07.00-21.00');
+    expect(text).not.toContain('8.'); // Compact 3-point default
   });
 
-  it('includes cut line and production label when mode is both', () => {
+  it('supports optional full 8-point S&K on receipt when includeFullTerms is true', () => {
+    const bytes = buildOrderReceiptEscPosBytes(
+      sampleOrder,
+      { name: 'Laundry Pro 88 - Pekayon' },
+      { paperWidth: 58, mode: 'receipt_only', cashierName: 'Sumi', includeFullTerms: true }
+    );
+    const text = decodeBytes(bytes);
+    expect(text).toContain('1. Berat & rincian item');
+    expect(text).toContain('8. Noda membandel');
+  });
+
+  it('includes Option 2 multi-bag stickers with cut lines when mode is both or via buildProductionBagsEscPosBytes', () => {
     const bytes = buildOrderReceiptEscPosBytes(
       sampleOrder,
       { name: 'Laundry Pro 88 - Pekayon' },
@@ -111,8 +141,19 @@ describe('thermalEscPos utilities (58mm/80mm + RawBT + localStorage)', () => {
     );
     const text = decodeBytes(bytes);
     expect(text).toContain('POTONG DI SINI');
-    expect(text).toContain('LABEL PRODUKSI / KERANJANG');
-    expect(text).toContain('14 PCS');
+    expect(text).toContain('LABEL PRODUKSI - PEKAYON');
+    expect(text).toContain('PKY-042 (1 / 2)');
+    expect(text).toContain('PKY-042 (2 / 2)');
+    expect(text).toContain('Total Order (2 bag): 14 pcs');
+    expect(text).toContain('(Jml: ___ pcs)');
+
+    // Single-bag reprint helper
+    const bags = buildProductionBags(sampleOrder);
+    const reprintBytes = buildProductionBagsEscPosBytes([bags[1]], 'Laundry Pro 88 - Pekayon', 58);
+    const reprintText = decodeBytes(reprintBytes);
+    expect(reprintText).toContain('PKY-042 (2 / 2)');
+    expect(reprintText).not.toContain('PKY-042 (1 / 2)');
+    expect(reprintText).toContain('>> KERJAKAN DI KASIR <<');
   });
 
   it('builds valid rawbt:base64,... URL from ESC/POS bytes', () => {

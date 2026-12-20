@@ -38,6 +38,12 @@ export const StoreReceiptBrandingCard: React.FC<StoreReceiptBrandingCardProps> =
   const [address, setAddress] = useState(store.store_address || '');
   const [phone, setPhone] = useState(store.store_phone || '');
   const [ownerWhatsapp, setOwnerWhatsapp] = useState(store.store_owner_whatsapp || '');
+  const [openHour, setOpenHour] = useState(store.store_open_hour || '07:00');
+  const [closeHour, setCloseHour] = useState(store.store_close_hour || '21:00');
+  const [instagramHandle, setInstagramHandle] = useState(
+    store.store_instagram_handle || '@laundrypro88'
+  );
+  const [googleReviewUrl, setGoogleReviewUrl] = useState(store.store_google_review_url || '');
   const [logoUrl, setLogoUrl] = useState<string>(store.store_logo_url || '');
   const [receiptTerms, setReceiptTerms] = useState<string>(
     store.store_receipt_terms || DEFAULT_RECEIPT_TERMS
@@ -50,6 +56,10 @@ export const StoreReceiptBrandingCard: React.FC<StoreReceiptBrandingCardProps> =
     setAddress(store.store_address || '');
     setPhone(store.store_phone || '');
     setOwnerWhatsapp(store.store_owner_whatsapp || '');
+    setOpenHour(store.store_open_hour || '07:00');
+    setCloseHour(store.store_close_hour || '21:00');
+    setInstagramHandle(store.store_instagram_handle || '@laundrypro88');
+    setGoogleReviewUrl(store.store_google_review_url || '');
     setLogoUrl(store.store_logo_url || '');
     setReceiptTerms(store.store_receipt_terms || DEFAULT_RECEIPT_TERMS);
     setLogoMeta('');
@@ -59,6 +69,10 @@ export const StoreReceiptBrandingCard: React.FC<StoreReceiptBrandingCardProps> =
     store.store_address,
     store.store_phone,
     store.store_owner_whatsapp,
+    store.store_open_hour,
+    store.store_close_hour,
+    store.store_instagram_handle,
+    store.store_google_review_url,
     store.store_logo_url,
     store.store_receipt_terms,
   ]);
@@ -104,6 +118,10 @@ export const StoreReceiptBrandingCard: React.FC<StoreReceiptBrandingCardProps> =
         address: address.trim() || null,
         phone: phone.trim() || null,
         owner_whatsapp: ownerWhatsapp.trim() || null,
+        open_hour: openHour.trim() || '07:00',
+        close_hour: closeHour.trim() || '21:00',
+        instagram_handle: instagramHandle.trim() || '@laundrypro88',
+        google_review_url: googleReviewUrl.trim() || null,
         logo_url: logoUrl.trim() || null,
         receipt_terms: receiptTerms.trim() || DEFAULT_RECEIPT_TERMS,
       });
@@ -273,6 +291,63 @@ export const StoreReceiptBrandingCard: React.FC<StoreReceiptBrandingCardProps> =
               />
             </div>
 
+            {/* Operational Hours, Instagram, & Google Review URL */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="branch-open-hour" className="text-sm font-bold text-slate-800">
+                  Jam Buka (WIB)
+                </Label>
+                <Input
+                  id="branch-open-hour"
+                  value={openHour}
+                  onChange={(e) => setOpenHour(e.target.value)}
+                  placeholder="07:00"
+                  className="h-11 text-sm font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="branch-close-hour" className="text-sm font-bold text-slate-800">
+                  Jam Tutup (WIB)
+                </Label>
+                <Input
+                  id="branch-close-hour"
+                  value={closeHour}
+                  onChange={(e) => setCloseHour(e.target.value)}
+                  placeholder="21:00"
+                  className="h-11 text-sm font-mono"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="branch-instagram" className="text-sm font-bold text-slate-800">
+                  Instagram Cabang
+                </Label>
+                <Input
+                  id="branch-instagram"
+                  value={instagramHandle}
+                  onChange={(e) => setInstagramHandle(e.target.value)}
+                  placeholder="@laundrypro88"
+                  className="h-11 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="branch-google-review" className="text-sm font-bold text-slate-800">
+                Link Ulasan Google Maps (Opsional)
+              </Label>
+              <Input
+                id="branch-google-review"
+                type="url"
+                value={googleReviewUrl}
+                onChange={(e) => setGoogleReviewUrl(e.target.value)}
+                placeholder="https://g.page/r/... (kosongkan jika belum ada)"
+                className="h-11 text-sm"
+              />
+              <p className="text-[11px] text-slate-500">
+                Jika diisi, otomatis tampil di pesan WA &ldquo;Siap Diambil&rdquo;. Jika kosong, baris ajakan ulasan disembunyikan otomatis.
+              </p>
+            </div>
+
             {/* Terms & Conditions */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
@@ -345,12 +420,12 @@ export const StoreReceiptBrandingCard: React.FC<StoreReceiptBrandingCardProps> =
               {address || 'Alamat cabang belum diisi'}
             </div>
             <div className="text-center text-[10px] text-slate-700">
-              WA: {phone || '-'}
+              WA: {phone || '-'} | {openHour.replace(':', '.')}-{closeHour.replace(':', '.')}
             </div>
             <div className="border-t border-dashed border-slate-400 my-1.5" />
             <div className="text-center text-lg font-black tracking-wider">{branchCode}-099</div>
             <div className="text-[10px]">
-              Pelanggan: <b>Ibu Sari • 4821</b>
+              Pelanggan: <b>Ibu Sari (..4821)</b>
             </div>
             <div className="border-t border-dashed border-slate-400 my-1.5" />
             <div className="flex justify-between">
@@ -371,7 +446,10 @@ export const StoreReceiptBrandingCard: React.FC<StoreReceiptBrandingCardProps> =
               {receiptTerms || DEFAULT_RECEIPT_TERMS}
             </div>
             <div className="text-center text-[10px] font-bold pt-1.5">
-              Terima Kasih - {name || 'Laundry Pro 88'}
+              Terima Kasih - Laundry Pro 88
+            </div>
+            <div className="text-center text-[10px] text-slate-600">
+              IG: {instagramHandle || '@laundrypro88'}
             </div>
           </div>
         </CardContent>

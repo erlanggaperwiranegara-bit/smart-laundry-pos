@@ -219,7 +219,69 @@ describe('ironingProductivity — 4 kg / 7 kg / Satuan / Kiloan Lain separation'
     expect(res.paket4KgCount).toBe(1);
     expect(res.paket7KgCount).toBe(1);
     expect(res.satuanPcsCount).toBe(2);
+    expect(res.nonClothingPcsCount).toBe(3); // Sepatu + Tas + Sandal tracked in dedicated non-clothing column
     expect(res.kiloanLainKg).toBe(0);
-    expect(res.estimatedTotalKg).toBe(11); // 4 + 7
+    expect(res.estimatedTotalKg).toBe(11); // 4 + 7 (Sepatu/Tas/Sandal NEVER inflate kg!)
+  });
+
+  it('separates Non-Pakaian (Sepatu/Tas/Sandal) from Satuan Pakaian while including 1KG SETRIKA EXTRA into Est. Total kg', () => {
+    const res = extractOrderIroningVolume([
+      {
+        service_name: '4KG CUCI LIPAT',
+        service_type: 'unit',
+        quantity: 1,
+        skip_washer: false,
+        skip_iron: true,
+        count_ironing: false,
+        ironing_group: 'none',
+      },
+      {
+        service_name: '4KG SETRIKA',
+        service_type: 'unit',
+        quantity: 1,
+        skip_washer: true,
+        skip_iron: false,
+        count_ironing: true,
+        ironing_group: 'paket_4kg',
+        package_weight_kg: 4,
+      },
+      {
+        service_name: '1KG SETRIKA EXTRA',
+        service_type: 'kilo',
+        quantity: 1,
+        weight_kg: 1,
+        skip_washer: true,
+        skip_iron: false,
+        count_ironing: true,
+        ironing_group: 'kiloan_lain',
+      },
+      {
+        service_name: 'SHOES DEEP CLEANING REGULER',
+        service_category_group: 'Sepatu',
+        service_type: 'unit',
+        quantity: 1,
+        skip_washer: true,
+        skip_iron: false,
+        count_ironing: false,
+        ironing_group: 'none',
+      },
+      {
+        service_name: 'KEMEJA REGULER',
+        service_category_group: 'Satuan',
+        service_type: 'unit',
+        quantity: 2,
+        skip_washer: true,
+        skip_iron: false,
+        count_ironing: true,
+        ironing_group: 'satuan',
+      },
+    ]);
+
+    expect(res.paket4KgCount).toBe(1);
+    expect(res.paket7KgCount).toBe(0);
+    expect(res.kiloanLainKg).toBe(1);
+    expect(res.estimatedTotalKg).toBe(5); // 4 + 1 (1KG SETRIKA EXTRA included, 4KG CUCI LIPAT excluded)
+    expect(res.satuanPcsCount).toBe(2); // KEMEJA REGULER only
+    expect(res.nonClothingPcsCount).toBe(1); // SHOES DEEP CLEANING REGULER separated!
   });
 });

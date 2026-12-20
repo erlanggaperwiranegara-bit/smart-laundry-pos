@@ -67,6 +67,7 @@ interface StaffProductivityRow {
   paket4KgCount: number;
   paket7KgCount: number;
   satuanPcsCount: number;
+  nonClothingPcsCount: number;
   kiloanLainKg: number;
   estimatedTotalKg: number;
   avgDurationMinutes: number;
@@ -231,6 +232,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
         paket4KgCount: number;
         paket7KgCount: number;
         satuanPcsCount: number;
+        nonClothingPcsCount: number;
         kiloanLainKg: number;
         estimatedTotalKg: number;
         totalDuration: number;
@@ -251,6 +253,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
           paket4KgCount: 0,
           paket7KgCount: 0,
           satuanPcsCount: 0,
+          nonClothingPcsCount: 0,
           kiloanLainKg: 0,
           estimatedTotalKg: 0,
           totalDuration: 0,
@@ -270,6 +273,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
         paket4KgCount: 0,
         paket7KgCount: 0,
         satuanPcsCount: 0,
+        nonClothingPcsCount: 0,
         kiloanLainKg: 0,
         estimatedTotalKg: 0,
         totalDuration: 0,
@@ -279,6 +283,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
       existing.paket4KgCount += b.paket4KgCount;
       existing.paket7KgCount += b.paket7KgCount;
       existing.satuanPcsCount += b.satuanPcsCount;
+      existing.nonClothingPcsCount += b.nonClothingPcsCount;
       existing.kiloanLainKg += b.kiloanLainKg;
       existing.estimatedTotalKg += b.estimatedTotalKg;
       existing.totalDuration += Number(log.duration_minutes || 0);
@@ -300,6 +305,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
           paket4KgCount: Math.round(row.paket4KgCount * 100) / 100,
           paket7KgCount: Math.round(row.paket7KgCount * 100) / 100,
           satuanPcsCount: Math.round(row.satuanPcsCount),
+          nonClothingPcsCount: Math.round(row.nonClothingPcsCount),
           kiloanLainKg: Math.round(row.kiloanLainKg * 100) / 100,
           estimatedTotalKg: Math.round(row.estimatedTotalKg * 100) / 100,
           avgDurationMinutes:
@@ -322,6 +328,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
     let paket4 = 0;
     let paket7 = 0;
     let satuan = 0;
+    let nonClothing = 0;
     let kiloanLain = 0;
     let estTotalKg = 0;
     let durationSum = 0;
@@ -332,6 +339,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
       paket4 += b.paket4KgCount;
       paket7 += b.paket7KgCount;
       satuan += b.satuanPcsCount;
+      nonClothing += b.nonClothingPcsCount;
       kiloanLain += b.kiloanLainKg;
       estTotalKg += b.estimatedTotalKg;
       durationSum += Number(log.duration_minutes || 0);
@@ -342,6 +350,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
       paket4KgCount: Math.round(paket4 * 100) / 100,
       paket7KgCount: Math.round(paket7 * 100) / 100,
       satuanPcsCount: Math.round(satuan),
+      nonClothingPcsCount: Math.round(nonClothing),
       kiloanLainKg: Math.round(kiloanLain * 100) / 100,
       estimatedTotalKg: Math.round(estTotalKg * 100) / 100,
       avgDuration: orders > 0 ? Math.round(durationSum / orders) : 0,
@@ -349,7 +358,9 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
   }, [filteredLogs]);
 
   const showKiloanLainCol = grandTotals.kiloanLainKg > 0;
+  const showNonClothingCol = grandTotals.nonClothingPcsCount > 0;
   const detailHasKiloanLain = (detailTarget?.kiloanLainKg || 0) > 0;
+  const detailHasNonClothing = (detailTarget?.nonClothingPcsCount || 0) > 0;
 
   const branchLabel =
     isOwner && selectedBranch === 'ALL'
@@ -369,6 +380,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
           paket4KgCount: r.paket4KgCount,
           paket7KgCount: r.paket7KgCount,
           satuanPcsCount: r.satuanPcsCount,
+          nonClothingPcsCount: r.nonClothingPcsCount,
           kiloanLainKg: r.kiloanLainKg,
           estimatedTotalKg: r.estimatedTotalKg,
           avgDurationMinutes: r.avgDurationMinutes,
@@ -591,12 +603,16 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
           <CardContent className="p-3.5 space-y-1">
             <p className="text-[11px] font-extrabold uppercase text-purple-800 flex items-center gap-1">
               <Package className="h-3.5 w-3.5" />
-              Satuan (pcs)
+              Satuan Pakaian &amp; DC
             </p>
             <p className="text-2xl font-black text-purple-950">
               {grandTotals.satuanPcsCount} <span className="text-sm font-bold">pcs</span>
             </p>
-            <p className="text-[11px] text-purple-800/80">Bed cover, jas, satuan lain</p>
+            <p className="text-[11px] text-purple-800/80">
+              {showNonClothingCol
+                ? `Non-Pakaian (Sepatu/Tas/Sandal): ${grandTotals.nonClothingPcsCount} pcs`
+                : 'Pakaian satuan & Dry Clean'}
+            </p>
           </CardContent>
         </Card>
 
@@ -669,8 +685,13 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
                       Paket 7 kg
                     </TableHead>
                     <TableHead className="text-center font-extrabold text-purple-800">
-                      Satuan (pcs)
+                      Satuan Pakaian (pcs)
                     </TableHead>
+                    {showNonClothingCol && (
+                      <TableHead className="text-center font-extrabold text-amber-800">
+                        Non-Pakaian (Sepatu/Tas/Sandal)
+                      </TableHead>
+                    )}
                     {showKiloanLainCol && (
                       <TableHead className="text-right font-extrabold text-slate-700">
                         Kiloan Lain (kg)
@@ -707,6 +728,11 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
                       <TableCell className="text-center font-black text-purple-900">
                         {row.satuanPcsCount}
                       </TableCell>
+                      {showNonClothingCol && (
+                        <TableCell className="text-center font-black text-amber-800">
+                          {row.nonClothingPcsCount}
+                        </TableCell>
+                      )}
                       {showKiloanLainCol && (
                         <TableCell className="text-right font-bold text-slate-700">
                           {formatKgNumber(row.kiloanLainKg)} kg
@@ -776,8 +802,13 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
                     <TableHead className="text-center font-extrabold text-sky-800">4 kg</TableHead>
                     <TableHead className="text-center font-extrabold text-blue-800">7 kg</TableHead>
                     <TableHead className="text-center font-extrabold text-purple-800">
-                      Satuan (pcs)
+                      Satuan Pakaian
                     </TableHead>
+                    {detailHasNonClothing && (
+                      <TableHead className="text-center font-extrabold text-amber-800">
+                        Non-Pakaian
+                      </TableHead>
+                    )}
                     {detailHasKiloanLain && (
                       <TableHead className="text-right font-extrabold text-slate-700">
                         Lain (kg)
@@ -815,6 +846,11 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
                         <TableCell className="text-center font-black text-purple-900">
                           {b.satuanPcsCount}
                         </TableCell>
+                        {detailHasNonClothing && (
+                          <TableCell className="text-center font-black text-amber-800">
+                            {b.nonClothingPcsCount}
+                          </TableCell>
+                        )}
                         {detailHasKiloanLain && (
                           <TableCell className="text-right font-bold text-slate-700">
                             {formatKgNumber(b.kiloanLainKg)}

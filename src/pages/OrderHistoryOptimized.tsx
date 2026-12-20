@@ -49,6 +49,7 @@ import {
 } from '@/components/orders/ManagerDirectActionModals';
 import { extractOrderIroningVolume } from '@/utils/ironingProductivity';
 import {
+  getOrderItemTypeBadges,
   isOrderDirectSetrika,
   isOrderKasirDoesIroning,
   isOrderKasirOnly,
@@ -97,7 +98,7 @@ export const OrderHistory = () => {
   usePageTitle('Produksi & Daftar Order - Laundry Pro 88');
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { currentStore } = useStore();
+  const { currentStore, userStores } = useStore();
   const { user, appRole } = useAuth();
   const queryClient = useQueryClient();
 
@@ -179,9 +180,23 @@ export const OrderHistory = () => {
     );
   };
 
+  const resolveOrderStoreWAMeta = (order: LaundryOrder88) => {
+    const matched = userStores.find((s) => s.store_id === order.store_id) || currentStore;
+    return {
+      name: matched?.store_name || 'Laundry Pro 88',
+      address: matched?.store_address ?? null,
+      phone: matched?.store_phone ?? null,
+      open_hour: matched?.store_open_hour ?? null,
+      close_hour: matched?.store_close_hour ?? null,
+      instagram_handle: matched?.store_instagram_handle ?? null,
+      google_review_url: matched?.store_google_review_url ?? null,
+      cashier_name: user?.full_name || null,
+    };
+  };
+
   // Stage 1 WA: Sedang Dicuci
   const handleSendWashingWA = async (order: LaundryOrder88) => {
-    const msg = buildWashingWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    const msg = buildWashingWAMessage(order, resolveOrderStoreWAMeta(order));
     window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
     await updateOrderFields(order, { wa_washed_sent: true });
     toast.success(`WA "Sedang Dicuci" dibuka untuk ${order.customer_name}`);
@@ -250,9 +265,12 @@ export const OrderHistory = () => {
 
   // Stage 3 WA: Sedang Disetrika
   const handleSendIroningWA = async (order: LaundryOrder88) => {
-    const msg = buildIroningWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    const msg = buildIroningWAMessage(order, resolveOrderStoreWAMeta(order));
     window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
-    await updateOrderFields(order, { wa_ironing_sent: true });
+    await updateOrderFields(order, {
+      wa_ironing_sent: true,
+      ironing_wa_sent_at: new Date().toISOString(),
+    });
     toast.success(`WA "Sedang Disetrika" dibuka untuk ${order.customer_name}`);
   };
 
@@ -281,19 +299,21 @@ export const OrderHistory = () => {
       ironing_snapshot_kiloan_lain_kg: volume.kiloanLainKg,
       ironing_snapshot_kg: volume.estimatedTotalKg,
       ironing_snapshot_pcs: volume.satuanPcsCount,
+      ironing_snapshot_non_clothing_pcs: volume.nonClothingPcsCount,
       rack_location: rackLocation,
       rack_stored_at: completedAt,
       mismatch_stage: null,
       mismatch_note: null,
     });
 
-    const hasCountableIroningVolume =
+    const hasAnySetrikaWork =
       volume.paket4KgCount > 0 ||
       volume.paket7KgCount > 0 ||
       volume.satuanPcsCount > 0 ||
+      volume.nonClothingPcsCount > 0 ||
       volume.kiloanLainKg > 0;
 
-    if (staffId && hasCountableIroningVolume && !order.skip_iron) {
+    if (staffId && hasAnySetrikaWork && !order.skip_iron) {
       try {
         await (supabase as any).from('ironing_productivity_logs').insert({
           order_id: order.id,
@@ -308,6 +328,7 @@ export const OrderHistory = () => {
           paket_4kg_count: volume.paket4KgCount,
           paket_7kg_count: volume.paket7KgCount,
           satuan_pcs_count: volume.satuanPcsCount,
+          non_clothing_pcs_count: volume.nonClothingPcsCount,
           kiloan_lain_kg: volume.kiloanLainKg,
           total_kg: volume.estimatedTotalKg,
           total_pcs: volume.satuanPcsCount,
@@ -340,7 +361,7 @@ export const OrderHistory = () => {
 
   // Stage 4 WA: Siap Diambil
   const handleSendReadyWA = async (order: LaundryOrder88) => {
-    const msg = buildReadyPickupWAMessage(order, currentStore?.store_name || 'Laundry Pro 88');
+    const msg = buildReadyPickupWAMessage(order, resolveOrderStoreWAMeta(order));
     window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
     await updateOrderFields(order, { wa_ready_sent: true });
     toast.success(`WA "Siap Diambil" dibuka untuk ${order.customer_name}`);
@@ -768,9 +789,24 @@ export const OrderHistory = () => {
                         )}
                         {isOrderDirectSetrika(order) && (
                           <Badge className="bg-purple-100 text-purple-900 border border-purple-300 font-bold">
-                            {isOrderNonIroningSetrika(order) ? 'Proses Bersih (Non-Setrika)' : 'Langsung Setrika'}
+                            {isOrderNonIroningSetrika(order) ? 'Perawatan Non-Pakaian' : 'Langsung Setrika'}
                           </Badge>
                         )}
+                        {getOrderItemTypeBadges(order)
+                          .filter(
+                            (b) =>
+                              b.label !== 'Self Service / Instan' &&
+                              b.label !== 'Kasir: Cuci & Setrika'
+                          )
+                          .map((b) => (
+                            <Badge
+                              key={b.label}
+                              variant="outline"
+                              className="text-[11px] font-bold bg-slate-50 text-slate-800 border-slate-300"
+                            >
+                              {b.label}
+                            </Badge>
+                          ))}
                         <Badge
                           variant={remaining > 0 ? 'destructive' : 'secondary'}
                           className="font-semibold"
@@ -996,25 +1032,27 @@ export const OrderHistory = () => {
                         {/* Stage 1 WA + Stage 2 Dryer */}
                         {order.execution_status === 'washer' && (
                           <>
-                            <Button
-                              size="sm"
-                              variant={order.wa_washed_sent ? 'outline' : 'default'}
-                              className={
-                                order.wa_washed_sent
-                                  ? 'border-emerald-300 text-emerald-700'
-                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                              }
-                              onClick={() => void handleSendWashingWA(order)}
-                            >
-                              <MessageCircle className="h-4 w-4 mr-1.5" />
-                              {order.wa_washed_sent
-                                ? isOrderKasirDoesIroning(order)
-                                  ? 'WA Sedang Diproses Terkirim ✓'
-                                  : 'WA Sedang Dicuci Terkirim ✓'
-                                : isOrderKasirDoesIroning(order)
-                                  ? 'Kirim WA: Sedang Diproses'
-                                  : 'Kirim WA: Sedang Dicuci'}
-                            </Button>
+                            {!order.skip_washer && (
+                              <Button
+                                size="sm"
+                                variant={order.wa_washed_sent ? 'outline' : 'default'}
+                                className={
+                                  order.wa_washed_sent
+                                    ? 'border-emerald-300 text-emerald-700'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                }
+                                onClick={() => void handleSendWashingWA(order)}
+                              >
+                                <MessageCircle className="h-4 w-4 mr-1.5" />
+                                {order.wa_washed_sent
+                                  ? isOrderKasirDoesIroning(order)
+                                    ? 'WA Sedang Diproses Terkirim ✓'
+                                    : 'WA Sedang Dicuci Terkirim ✓'
+                                  : isOrderKasirDoesIroning(order)
+                                    ? 'Kirim WA: Sedang Diproses'
+                                    : 'Kirim WA: Sedang Dicuci'}
+                              </Button>
+                            )}
                             {canDoWasherDryer && (
                               <Button
                                 size="sm"
@@ -1268,6 +1306,12 @@ export const OrderHistory = () => {
           name: currentStore?.store_name || 'Laundry Pro 88',
           address: currentStore?.store_address,
           phone: currentStore?.store_phone,
+          logo_url: currentStore?.store_logo_url,
+          receipt_terms: currentStore?.store_receipt_terms,
+          open_hour: currentStore?.store_open_hour,
+          close_hour: currentStore?.store_close_hour,
+          instagram_handle: currentStore?.store_instagram_handle,
+          google_review_url: currentStore?.store_google_review_url,
         }}
         title="Output Nota, Struk Thermal & Stiker Produksi"
       />

@@ -583,11 +583,15 @@ class AuthService {
       logo_url?: string | null;
       receipt_terms?: string | null;
       owner_whatsapp?: string | null;
+      open_hour?: string | null;
+      close_hour?: string | null;
+      instagram_handle?: string | null;
+      google_review_url?: string | null;
     }
   ): Promise<void> {
     const userId = await this.requireAuthenticatedUserId();
 
-    const { error } = await (supabase as any).rpc('update_store_settings_full', {
+    const { error } = await (supabase as any).rpc('update_store_settings_v2', {
       user_id: userId,
       target_store_id: storeId,
       store_name: storeData.name,
@@ -596,6 +600,10 @@ class AuthService {
       store_logo_url: storeData.logo_url ?? null,
       store_receipt_terms: storeData.receipt_terms ?? null,
       store_owner_whatsapp: storeData.owner_whatsapp ?? null,
+      store_open_hour: storeData.open_hour ?? '07:00',
+      store_close_hour: storeData.close_hour ?? '21:00',
+      store_instagram_handle: storeData.instagram_handle ?? '@laundrypro88',
+      store_google_review_url: storeData.google_review_url ?? null,
     });
 
     if (error) {
@@ -898,16 +906,25 @@ class AuthService {
   async getUserStores() {
     const userId = await this.requireAuthenticatedUserId();
 
-    const { data, error } = await supabase.rpc('get_user_stores_by_userid', {
+    const { data, error } = await (supabase as any).rpc('get_user_stores_v2', {
       user_id: userId,
     });
 
-    if (error) {
-      console.error('getUserStores: RPC error:', error);
-      throw new Error(error.message);
+    if (!error && Array.isArray(data)) {
+      return data;
     }
 
-    return data;
+    // Fallback to legacy RPC if needed
+    const { data: legacyData, error: legacyError } = await supabase.rpc('get_user_stores_by_userid', {
+      user_id: userId,
+    });
+
+    if (legacyError) {
+      console.error('getUserStores: RPC error:', legacyError);
+      throw new Error(legacyError.message);
+    }
+
+    return legacyData;
   }
 
   isOwner(): boolean {

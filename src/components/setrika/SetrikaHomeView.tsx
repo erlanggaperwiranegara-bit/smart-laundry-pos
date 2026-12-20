@@ -51,6 +51,7 @@ import {
   resolveIroningLogBreakdown,
 } from '@/utils/ironingProductivity';
 import {
+  getOrderItemTypeBadges,
   isOrderDirectSetrika,
   isOrderNonIroningSetrika,
 } from '@/utils/orderRouting';
@@ -362,6 +363,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
           ironing_snapshot_kiloan_lain_kg: volume.kiloanLainKg,
           ironing_snapshot_kg: volume.estimatedTotalKg,
           ironing_snapshot_pcs: volume.satuanPcsCount,
+          ironing_snapshot_non_clothing_pcs: volume.nonClothingPcsCount,
           ironing_pcs: refPcs,
           rack_location: finalRack,
           rack_stored_at: completedAt,
@@ -374,14 +376,16 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
       if (orderErr) throw orderErr;
 
       // 2. Permanently record immutable productivity snapshot strictly under the order's original store_id
-      // Skip log insert for pure non-ironing items (SANDAL, Sepatu, Tas) or skip_iron orders so Rekap Setrika stays pure!
-      const hasCountableIroningVolume =
+      // Non-clothing items (Sepatu, Tas, Sandal) are logged in their own `non_clothing_pcs_count` column
+      // without inflating clothing satuan_pcs_count or estimatedTotalKg!
+      const hasAnySetrikaWork =
         volume.paket4KgCount > 0 ||
         volume.paket7KgCount > 0 ||
         volume.satuanPcsCount > 0 ||
+        volume.nonClothingPcsCount > 0 ||
         volume.kiloanLainKg > 0;
 
-      if (hasCountableIroningVolume && !finishTarget.skip_iron) {
+      if (hasAnySetrikaWork && !finishTarget.skip_iron) {
         const { error: logErr } = await (supabase as any).from('ironing_productivity_logs').insert({
           order_id: finishTarget.id,
           order_code: orderCode,
@@ -395,6 +399,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
           paket_4kg_count: volume.paket4KgCount,
           paket_7kg_count: volume.paket7KgCount,
           satuan_pcs_count: volume.satuanPcsCount,
+          non_clothing_pcs_count: volume.nonClothingPcsCount,
           kiloan_lain_kg: volume.kiloanLainKg,
           total_kg: volume.estimatedTotalKg,
           total_pcs: volume.satuanPcsCount,
@@ -407,9 +412,9 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
       }
 
       toast.success(
-        hasCountableIroningVolume
-          ? `${orderCode} selesai setrika (4 kg: ${formatCountNumber(volume.paket4KgCount)} • 7 kg: ${formatCountNumber(volume.paket7KgCount)} • Satuan: ${volume.satuanPcsCount} pcs • Est: ${formatKgNumber(volume.estimatedTotalKg)} kg) → ${finalRack}!`
-          : `${orderCode} selesai diproses / dibersihkan → ${finalRack}! (Item non-setrika tidak masuk Rekap Kinerja Setrika)`
+        volume.nonClothingPcsCount > 0 && volume.estimatedTotalKg === 0 && volume.satuanPcsCount === 0
+          ? `${orderCode} selesai perawatan (${volume.nonClothingPcsCount} pcs non-pakaian) → ${finalRack}!`
+          : `${orderCode} selesai setrika (4 kg: ${formatCountNumber(volume.paket4KgCount)} • 7 kg: ${formatCountNumber(volume.paket7KgCount)} • Satuan: ${volume.satuanPcsCount} pcs • Est: ${formatKgNumber(volume.estimatedTotalKg)} kg) → ${finalRack}!`
       );
       setFinishTarget(null);
       refreshAll();
@@ -603,10 +608,19 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
                           {isOrderDirectSetrika(order) && (
                             <Badge className="bg-purple-100 text-purple-900 border border-purple-300 text-[11px] font-bold">
                               {isOrderNonIroningSetrika(order)
-                                ? 'Proses Bersih • Non-Setrika'
+                                ? 'Perawatan Non-Pakaian'
                                 : 'Langsung Setrika'}
                             </Badge>
                           )}
+                          {getOrderItemTypeBadges(order).map((b) => (
+                            <Badge
+                              key={b.label}
+                              variant="outline"
+                              className="text-[10px] font-bold bg-slate-50 text-slate-800 border-slate-300"
+                            >
+                              {b.label}
+                            </Badge>
+                          ))}
                         </div>
                         <p className="text-base font-extrabold text-slate-900">
                           {order.customer_name}

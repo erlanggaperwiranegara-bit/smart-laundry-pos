@@ -5,21 +5,27 @@ import type {
   ServiceCategoryGroup88,
 } from '@/types/laundryPro88';
 
-export type IroningBucketKind = 'paket_4kg' | 'paket_7kg' | 'kiloan_lain' | 'satuan';
+export type IroningBucketKind =
+  | 'paket_4kg'
+  | 'paket_7kg'
+  | 'kiloan_lain'
+  | 'satuan'
+  | 'non_clothing';
 
 export interface IroningVolumeItemDetail {
   serviceName: string;
   bucket: IroningBucketKind;
   kind: 'kilo' | 'unit';
-  countOrWeight: number; // paket count for paket_4kg/paket_7kg, kg for kiloan_lain, pcs for satuan
-  estimatedKg: number; // kg contribution (0 for satuan)
+  countOrWeight: number; // paket count for paket_4kg/paket_7kg, kg for kiloan_lain, pcs for satuan/non_clothing
+  estimatedKg: number; // kg contribution (0 for satuan & non_clothing)
   unitLabel: 'paket' | 'kg' | 'pcs';
 }
 
 export interface IroningVolumeSummary {
   paket4KgCount: number;
   paket7KgCount: number;
-  satuanPcsCount: number;
+  satuanPcsCount: number; // Clothing & Dry Clean satuan pcs
+  nonClothingPcsCount: number; // Separate bucket for Sepatu / Tas / Sandal (never inflates Est. Total kg)
   kiloanLainKg: number;
   estimatedTotalKg: number;
   // Backward-compatible aliases
@@ -33,6 +39,7 @@ export interface ResolvedLogBreakdown {
   paket4KgCount: number;
   paket7KgCount: number;
   satuanPcsCount: number;
+  nonClothingPcsCount: number;
   kiloanLainKg: number;
   estimatedTotalKg: number;
 }
@@ -121,6 +128,27 @@ export function parseCountIroningFlag(raw: unknown): boolean | null {
   if (['ya', 'yes', 'y', 'true', '1', 'hitung'].includes(s)) return true;
   if (['tidak', 'no', 'n', 'false', '0', 'non', 'skip', '-'].includes(s)) return false;
   return null;
+}
+
+/**
+ * Identifies the 9 non-clothing Direct-to-Setrika items (Sepatu, Tas, Sandal + variants)
+ * that are tracked in their own separate `nonClothingPcsCount` column (never inflating clothing kg/pcs).
+ */
+export function isNonClothingSetrikaItem(
+  item: Partial<OrderItem88> & {
+    service_category_group?: ServiceCategoryGroup88 | string | null;
+    skip_production?: boolean | null;
+    skip_iron?: boolean | null;
+    is_addon?: boolean | null;
+  }
+): boolean {
+  if (item.skip_production === true || item.skip_iron === true || item.is_addon === true) {
+    return false;
+  }
+  const groupRaw = String(item.service_category_group || '').trim().toLowerCase();
+  if (groupRaw === 'sepatu' || groupRaw === 'tas') return true;
+  const nameLower = String(item.service_name || '').toLowerCase();
+  return /\b(sepatu|shoes|tas|bag|sandal)\b/.test(nameLower);
 }
 
 /**
@@ -298,10 +326,30 @@ export function extractOrderIroningVolume(
   let paket4KgCount = 0;
   let paket7KgCount = 0;
   let satuanPcsCount = 0;
+  let nonClothingPcsCount = 0;
   let kiloanLainKg = 0;
 
   for (const item of orderItems || []) {
     if (!item) continue;
+
+    // Track non-clothing Direct-to-Setrika items (Sepatu, Tas, Sandal) in their own column
+    // so they never inflate Satuan Pakaian or Est. Total kg!
+    if (isNonClothingSetrikaItem(item)) {
+      const qty = Math.max(0, Math.round(Number(item.quantity ?? 0)));
+      if (qty > 0) {
+        nonClothingPcsCount += qty;
+        items.push({
+          serviceName: String(item.service_name || 'Non-Pakaian').trim(),
+          bucket: 'non_clothing',
+          kind: 'unit',
+          countOrWeight: qty,
+          estimatedKg: 0,
+          unitLabel: 'pcs',
+        });
+      }
+      continue;
+    }
+
     if (isExcludedFromIroning(item)) continue;
 
     const serviceName = String(item.service_name || 'Layanan').trim();
@@ -424,6 +472,7 @@ export function extractOrderIroningVolume(
   paket7KgCount = roundTo2(paket7KgCount);
   kiloanLainKg = roundTo2(kiloanLainKg);
   satuanPcsCount = Math.round(satuanPcsCount);
+  nonClothingPcsCount = Math.round(nonClothingPcsCount);
 
   const estimatedTotalKg = roundTo2(paket4KgCount * 4 + paket7KgCount * 7 + kiloanLainKg);
 
@@ -431,6 +480,7 @@ export function extractOrderIroningVolume(
     if (i.bucket === 'paket_4kg') return `${i.serviceName} (${formatCountNumber(i.countOrWeight)} pkt)`;
     if (i.bucket === 'paket_7kg') return `${i.serviceName} (${formatCountNumber(i.countOrWeight)} pkt)`;
     if (i.bucket === 'kiloan_lain') return `${i.serviceName} (${formatKgNumber(i.countOrWeight)} kg)`;
+    if (i.bucket === 'non_clothing') return `${i.serviceName} (${i.countOrWeight} non-pakaian)`;
     return `${i.serviceName} (${i.countOrWeight} pcs)`;
   });
 
@@ -438,6 +488,7 @@ export function extractOrderIroningVolume(
     paket4KgCount,
     paket7KgCount,
     satuanPcsCount,
+    nonClothingPcsCount,
     kiloanLainKg,
     estimatedTotalKg,
     totalKg: estimatedTotalKg,
@@ -448,7 +499,7 @@ export function extractOrderIroningVolume(
 }
 
 /**
- * Safely resolves the 4-bucket breakdown from a persisted `IroningProductivityLog88`.
+ * Safely resolves the 5-bucket breakdown from a persisted `IroningProductivityLog88`.
  */
 export function resolveIroningLogBreakdown(
   log: Partial<IroningProductivityLog88>
@@ -457,18 +508,21 @@ export function resolveIroningLogBreakdown(
     log.paket_4kg_count != null ||
     log.paket_7kg_count != null ||
     log.satuan_pcs_count != null ||
+    log.non_clothing_pcs_count != null ||
     log.kiloan_lain_kg != null;
 
   if (hasExplicit) {
     const p4 = roundTo2(Number(log.paket_4kg_count || 0));
     const p7 = roundTo2(Number(log.paket_7kg_count || 0));
     const satuan = Math.round(Number(log.satuan_pcs_count ?? log.total_pcs ?? 0));
+    const nonClothing = Math.round(Number(log.non_clothing_pcs_count ?? 0));
     const lain = roundTo2(Number(log.kiloan_lain_kg || 0));
     const estimatedTotalKg = roundTo2(p4 * 4 + p7 * 7 + lain);
     return {
       paket4KgCount: p4,
       paket7KgCount: p7,
       satuanPcsCount: satuan,
+      nonClothingPcsCount: nonClothing,
       kiloanLainKg: lain,
       estimatedTotalKg,
     };
@@ -480,6 +534,7 @@ export function resolveIroningLogBreakdown(
     paket4KgCount: 0,
     paket7KgCount: 0,
     satuanPcsCount: legacyPcs,
+    nonClothingPcsCount: 0,
     kiloanLainKg: legacyKg,
     estimatedTotalKg: legacyKg,
   };

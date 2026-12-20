@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import { usePageTitle } from '@/hooks/usePageTitle';
@@ -1016,60 +1017,142 @@ const ServiceManagement = () => {
               </div>
             </div>
 
-            {/* Owner-only Operational Route Settings (5-Group Dynamic Routing) */}
+            {/* Owner-only 3 Explicit Routing Switches (Dynamic — No Hardcode) */}
             {isOwnerOnly && (
               <div className="rounded-xl border-2 border-emerald-200 bg-emerald-50/70 p-3.5 space-y-3">
                 <div className="space-y-0.5">
                   <Label className="text-sm font-extrabold text-emerald-950 flex items-center gap-1.5">
                     <Zap className="h-4 w-4 text-emerald-700" />
-                    Jalur Operasional Layanan (Dinamis)
+                    Pengaturan Jalur Produksi Layanan (Khusus Owner)
                   </Label>
                   <p className="text-xs text-emerald-800">
-                    Tentukan bagian mana yang mengerjakan layanan ini tanpa hardcode nama.
+                    Aktifkan kombinasi saklar di bawah sesuai alur operasional layanan ini.
                   </p>
                 </div>
-                <Select
-                  value={
-                    formData.is_addon
-                      ? 'addon'
-                      : formData.skip_washer && formData.skip_iron
-                        ? 'instant'
-                        : formData.skip_washer && !formData.skip_iron
-                          ? 'direct_setrika'
-                          : !formData.skip_washer && formData.skip_iron && formData.kasir_does_ironing
-                            ? 'kasir_cuci_setrika'
-                            : !formData.skip_washer && formData.skip_iron
-                              ? 'kasir_only'
-                              : 'normal'
-                  }
-                  onValueChange={(mode) => {
-                    if (mode === 'addon') {
-                      setFormData((p) => ({ ...p, is_addon: true, skip_washer: true, skip_iron: true, skip_production: true, kasir_does_ironing: false, duration_value: 0 }));
-                    } else if (mode === 'instant') {
-                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: true, skip_iron: true, skip_production: true, kasir_does_ironing: false, duration_value: 0 }));
-                    } else if (mode === 'direct_setrika') {
-                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: true, skip_iron: false, skip_production: false, kasir_does_ironing: false, duration_value: p.duration_value || 1 }));
-                    } else if (mode === 'kasir_cuci_setrika') {
-                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: false, skip_iron: true, skip_production: false, kasir_does_ironing: true, duration_value: p.duration_value || 1 }));
-                    } else if (mode === 'kasir_only') {
-                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: false, skip_iron: true, skip_production: false, kasir_does_ironing: false, duration_value: p.duration_value || 1 }));
-                    } else {
-                      setFormData((p) => ({ ...p, is_addon: false, skip_washer: false, skip_iron: false, skip_production: false, kasir_does_ironing: false, duration_value: p.duration_value || 1 }));
-                    }
-                  }}
-                >
-                  <SelectTrigger className="bg-white">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="normal">Alur Normal: Cuci + Setrika (Washer → Dryer → Setrika → Rak)</SelectItem>
-                    <SelectItem value="direct_setrika">Langsung Bagian Setrika (Lewati Washer &amp; Dryer → /setrika)</SelectItem>
-                    <SelectItem value="kasir_only">Dikerjakan Kasir Saja — Tanpa Setrika (Washer &amp; Dryer → Langsung Rak)</SelectItem>
-                    <SelectItem value="kasir_cuci_setrika">Dikerjakan Kasir Saja — Cuci &amp; Setrika oleh Kasir (Badge Khusus)</SelectItem>
-                    <SelectItem value="instant">Transaksi Instan — Langsung Selesai (Self Service / Minuman)</SelectItem>
-                    <SelectItem value="addon">Item Add-on / Ongkir (Delivery Pickup — Ikut Jalur Item Utama)</SelectItem>
-                  </SelectContent>
-                </Select>
+
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-3 rounded-lg border bg-white px-3 py-2.5">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="sw-skip-washer" className="text-xs font-bold text-slate-900 cursor-pointer">
+                        Lewati Washer &amp; Dryer (Langsung ke Setrika)
+                      </Label>
+                      <p className="text-[11px] text-slate-500">
+                        Aktifkan untuk Setrika Saja, Satuan, Dry Clean, Sepatu, Tas, atau Transaksi Instan.
+                      </p>
+                    </div>
+                    <Switch
+                      id="sw-skip-washer"
+                      checked={formData.skip_washer}
+                      disabled={formData.is_addon}
+                      onCheckedChange={(checked) =>
+                        setFormData((p) => {
+                          const nextSkipWasher = Boolean(checked);
+                          const nextInstant = nextSkipWasher && p.skip_iron;
+                          return {
+                            ...p,
+                            skip_washer: nextSkipWasher,
+                            skip_production: nextInstant,
+                            kasir_does_ironing: nextSkipWasher ? false : p.kasir_does_ironing,
+                            duration_value: nextInstant ? 0 : p.duration_value || 1,
+                          };
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-lg border bg-white px-3 py-2.5">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="sw-skip-iron" className="text-xs font-bold text-slate-900 cursor-pointer">
+                        Lewati Setrika (Selesai ke Rak Setelah Washer &amp; Dryer)
+                      </Label>
+                      <p className="text-[11px] text-slate-500">
+                        Aktifkan untuk Bedcover, Cuci Lipat, Hordeng, Keset, atau Transaksi Instan.
+                      </p>
+                    </div>
+                    <Switch
+                      id="sw-skip-iron"
+                      checked={formData.skip_iron}
+                      disabled={formData.is_addon}
+                      onCheckedChange={(checked) =>
+                        setFormData((p) => {
+                          const nextSkipIron = Boolean(checked);
+                          const nextInstant = p.skip_washer && nextSkipIron;
+                          return {
+                            ...p,
+                            skip_iron: nextSkipIron,
+                            skip_production: nextInstant,
+                            kasir_does_ironing: !nextSkipIron || p.skip_washer ? false : p.kasir_does_ironing,
+                            duration_value: nextInstant ? 0 : p.duration_value || 1,
+                          };
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-3 rounded-lg border bg-white px-3 py-2.5">
+                    <div className="space-y-0.5">
+                      <Label htmlFor="sw-is-addon" className="text-xs font-bold text-slate-900 cursor-pointer">
+                        Item Add-on / Ongkir
+                      </Label>
+                      <p className="text-[11px] text-slate-500">
+                        Aktifkan untuk Delivery Pickup — tidak menentukan rute produksi dan tidak masuk Rekap Setrika.
+                      </p>
+                    </div>
+                    <Switch
+                      id="sw-is-addon"
+                      checked={formData.is_addon}
+                      onCheckedChange={(checked) =>
+                        setFormData((p) => {
+                          const nextAddon = Boolean(checked);
+                          return {
+                            ...p,
+                            is_addon: nextAddon,
+                            skip_washer: nextAddon ? true : p.skip_washer,
+                            skip_iron: nextAddon ? true : p.skip_iron,
+                            skip_production: nextAddon ? true : p.skip_washer && p.skip_iron,
+                            kasir_does_ironing: false,
+                            duration_value: nextAddon ? 0 : p.duration_value || 1,
+                          };
+                        })
+                      }
+                    />
+                  </div>
+
+                  {!formData.is_addon && !formData.skip_washer && formData.skip_iron && (
+                    <div className="flex items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2">
+                      <div className="space-y-0.5">
+                        <Label htmlFor="sw-kasir-iron" className="text-xs font-bold text-amber-950 cursor-pointer">
+                          Dikerjakan Kasir: Cuci &amp; Setrika (mis. HORDENG + SETRIKA)
+                        </Label>
+                        <p className="text-[11px] text-amber-800">
+                          Menampilkan badge khusus &ldquo;Kasir: Cuci &amp; Setrika&rdquo; tanpa masuk antrean /setrika.
+                        </p>
+                      </div>
+                      <Switch
+                        id="sw-kasir-iron"
+                        checked={formData.kasir_does_ironing}
+                        onCheckedChange={(checked) =>
+                          setFormData((p) => ({ ...p, kasir_does_ironing: Boolean(checked) }))
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-lg bg-white/80 border px-3 py-1.5 text-[11px] font-bold text-emerald-950">
+                  Ringkasan Rute:{' '}
+                  {formData.is_addon
+                    ? 'Item Add-on / Ongkir (ikut jalur item utama)'
+                    : formData.skip_washer && formData.skip_iron
+                      ? 'Transaksi Instan (Langsung Selesai)'
+                      : formData.skip_washer && !formData.skip_iron
+                        ? 'Langsung Bagian Setrika (/setrika)'
+                        : !formData.skip_washer && formData.skip_iron
+                          ? formData.kasir_does_ironing
+                            ? 'Kasir Saja: Cuci & Setrika → Langsung Rak'
+                            : 'Kasir Saja (Tanpa Setrika) → Langsung Rak'
+                          : 'Alur Normal: Washer & Dryer → Setrika → Rak'}
+                </div>
               </div>
             )}
 

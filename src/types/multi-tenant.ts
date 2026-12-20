@@ -9,6 +9,10 @@ export interface Store {
   logo_url?: string | null;
   receipt_terms?: string | null;
   owner_whatsapp?: string | null;
+  open_hour?: string | null;
+  close_hour?: string | null;
+  instagram_handle?: string | null;
+  google_review_url?: string | null;
   owner_id: string;
   is_active: boolean;
   enable_qr: boolean;
@@ -43,6 +47,10 @@ export interface StoreWithOwnershipInfo {
   store_logo_url?: string | null;
   store_receipt_terms?: string | null;
   store_owner_whatsapp?: string | null;
+  store_open_hour?: string | null;
+  store_close_hour?: string | null;
+  store_instagram_handle?: string | null;
+  store_google_review_url?: string | null;
   is_owner: boolean;
   is_active: boolean;
   enable_qr: boolean;

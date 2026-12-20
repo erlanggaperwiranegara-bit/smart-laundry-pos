@@ -122,7 +122,15 @@ export const DeliveryHomeView: React.FC = () => {
   const handleSendDeliveryWA = (order: LaundryOrder88) => {
     const msg = buildOutForDeliveryWAMessage(
       order,
-      currentStore?.store_name || 'Laundry Pro 88',
+      {
+        name: currentStore?.store_name || 'Laundry Pro 88',
+        address: currentStore?.store_address ?? null,
+        phone: currentStore?.store_phone ?? null,
+        open_hour: currentStore?.store_open_hour ?? null,
+        close_hour: currentStore?.store_close_hour ?? null,
+        instagram_handle: currentStore?.store_instagram_handle ?? null,
+        google_review_url: currentStore?.store_google_review_url ?? null,
+      },
       driverName
     );
     window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');

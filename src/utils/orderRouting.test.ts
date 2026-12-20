@@ -72,7 +72,7 @@ describe('5-Group Operational Routing (All 83 Services)', () => {
     expect(wa).not.toMatch(/\b\d+\s*(pcs|potong)\b/i);
   });
 
-  it('Group 1b: 9 non-ironing Direct-to-Setrika items (SANDAL, 4 Sepatu, 4 Tas) use neutral WA "diproses / dibersihkan" & 0 ironing productivity', () => {
+  it('Group 1b: 9 non-ironing Direct-to-Setrika items (SANDAL, 4 Sepatu, 4 Tas) use neutral WA "perawatan & pembersihan", separate nonClothingPcsCount, & 0 kg', () => {
     const nonIroningServices: RoutableService[] = [
       { name: 'SANDAL', skip_washer: true, skip_iron: false, is_addon: false, count_ironing: false, ironing_group: 'none' },
       { name: 'SHOES DEEP CLEANING REGULER', skip_washer: true, skip_iron: false, is_addon: false, count_ironing: false, ironing_group: 'none' },
@@ -107,7 +107,7 @@ describe('5-Group Operational Routing (All 83 Services)', () => {
 
       expect(isOrderNonIroningSetrika(order)).toBe(true);
       const wa = buildIroningWAMessage(order, 'Laundry Pro 88 - Pekayon');
-      expect(wa).toContain('diproses / dibersihkan');
+      expect(wa).toContain('perawatan & pembersihan');
       expect(wa).not.toContain('penyetrikaan');
       expect(wa).not.toMatch(/\b\d+\s*(pcs|potong)\b/i);
 
@@ -115,6 +115,7 @@ describe('5-Group Operational Routing (All 83 Services)', () => {
       expect(vol.paket4KgCount).toBe(0);
       expect(vol.paket7KgCount).toBe(0);
       expect(vol.satuanPcsCount).toBe(0);
+      expect(vol.nonClothingPcsCount).toBe(1);
       expect(vol.estimatedTotalKg).toBe(0);
     }
   });
@@ -264,6 +265,20 @@ describe('5-Group Operational Routing (All 83 Services)', () => {
     expect(inst.routeKind).toBe('instant');
     expect(inst.initialStatus).toBe('completed');
     expect(inst.isInstantOrder).toBe(true);
+    expect(inst.requiresPcs).toBe(false);
+
+    // Add-on ONLY (DELIVERY PICKUP without core item) -> blocked as addon_only_invalid
+    const addonOnly = resolveCartRouting([addonDelivery]);
+    expect(addonOnly.routeKind).toBe('addon_only_invalid');
+
+    // Instant + Delivery Add-on -> instant_with_delivery -> ready_for_pickup, no pcs required
+    const instWithDelivery = resolveCartRouting([
+      { name: 'SABUN', skip_washer: true, skip_iron: true, is_addon: false, skip_production: true },
+      addonDelivery,
+    ]);
+    expect(instWithDelivery.routeKind).toBe('instant_with_delivery');
+    expect(instWithDelivery.initialStatus).toBe('ready_for_pickup');
+    expect(instWithDelivery.requiresPcs).toBe(false);
   });
 
   it('All 6 WhatsApp templates remain strictly free of internal piece counts (pcs/potong)', () => {
