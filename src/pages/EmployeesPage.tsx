@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  Copy,
   Eye,
   EyeOff,
   Globe2,
@@ -57,14 +58,22 @@ import {
   type ManagedEmployeeRole,
 } from '@/types/laundryPro88';
 import {
+  ACTION_PERMISSION_BOOL_ITEMS,
   HOME_PERMISSION_ITEMS,
   countCustomOverrides,
+  getDefaultActionPermissionsForRole,
   getDefaultHomePermissionsForRole,
   isPureIroningRole,
+  resolveActionPermissions,
   resolveHomePermissions,
+  sanitizeActionPermissionsForSave,
   sanitizeHomePermissionsForSave,
+  type ActionPermissionBoolKey,
+  type ActionPermissionNumKey,
+  type ActionPermissions88,
   type HomePermissionKey,
   type HomePermissions88,
+  type PartialActionPermissions88,
   type PartialHomePermissions88,
 } from '@/utils/homePermissions';
 
@@ -79,6 +88,7 @@ interface EmployeeRow {
   can_iron?: boolean | null;
   all_branches?: boolean | null;
   home_permissions?: PartialHomePermissions88;
+  action_permissions?: PartialActionPermissions88;
   is_active: boolean;
   created_at: string;
 }
@@ -157,6 +167,11 @@ export const EmployeesPage: React.FC = () => {
     getDefaultHomePermissionsForRole('kasir')
   );
   const [editUseRoleDefaults, setEditUseRoleDefaults] = useState<boolean>(true);
+  const [editActionPermissions, setEditActionPermissions] = useState<ActionPermissions88>(() =>
+    getDefaultActionPermissionsForRole('kasir')
+  );
+  const [editUseActionDefaults, setEditUseActionDefaults] = useState<boolean>(true);
+  const [copySourceId, setCopySourceId] = useState<string>('');
 
   const branches = useMemo(() => {
     const activeOnly = userStores.filter((s) => s.is_active !== false);
@@ -175,7 +190,7 @@ export const EmployeesPage: React.FC = () => {
     queryFn: async (): Promise<EmployeeRow[]> => {
       const { data, error } = await supabase
         .from('users')
-        .select('id, email, full_name, phone, role, app_role, store_id, can_iron, all_branches, home_permissions, is_active, created_at')
+        .select('id, email, full_name, phone, role, app_role, store_id, can_iron, all_branches, home_permissions, action_permissions, is_active, created_at')
         .order('created_at', { ascending: false });
       if (error) throw error;
       return (data || []) as unknown as EmployeeRow[];
@@ -436,6 +451,9 @@ export const EmployeesPage: React.FC = () => {
     setEditCanIron(isPureIroningRole(mapped) ? true : Boolean(emp.can_iron));
     setEditHomePermissions(resolveHomePermissions(mapped, emp.home_permissions));
     setEditUseRoleDefaults(!emp.home_permissions);
+    setEditActionPermissions(resolveActionPermissions(mapped, emp.action_permissions));
+    setEditUseActionDefaults(!emp.action_permissions);
+    setCopySourceId('');
   };
 
   const handleEditRoleChange = (nextRole: ManagedEmployeeRole) => {
@@ -459,6 +477,9 @@ export const EmployeesPage: React.FC = () => {
     if (editUseRoleDefaults) {
       setEditHomePermissions(getDefaultHomePermissionsForRole(nextRole));
     }
+    if (editUseActionDefaults) {
+      setEditActionPermissions(getDefaultActionPermissionsForRole(nextRole));
+    }
   };
 
   const handleToggleEditBranch = (branchId: string, checked: boolean) => {
@@ -480,13 +501,51 @@ export const EmployeesPage: React.FC = () => {
     setEditHomePermissions((prev) => ({ ...prev, [key]: checked }));
   };
 
+  const handleToggleActionBool = (key: ActionPermissionBoolKey, checked: boolean) => {
+    setEditUseActionDefaults(false);
+    setEditActionPermissions((prev) => ({ ...prev, [key]: checked }));
+  };
+
+  const handleChangeActionNum = (key: ActionPermissionNumKey, rawVal: string) => {
+    setEditUseActionDefaults(false);
+    const trimmed = rawVal.trim();
+    if (trimmed === '') {
+      setEditActionPermissions((prev) => ({ ...prev, [key]: null }));
+      return;
+    }
+    const num = Number(trimmed);
+    if (Number.isFinite(num) && num >= 0) {
+      setEditActionPermissions((prev) => ({ ...prev, [key]: num }));
+    }
+  };
+
+  const handleCopyPermissionsFromEmployee = (sourceId: string) => {
+    setCopySourceId(sourceId);
+    const source = employees.find((e) => e.id === sourceId);
+    if (!source) return;
+    const srcRole = source.app_role || (source.role === 'laundry_owner' ? 'owner' : 'kasir');
+    setEditHomePermissions(resolveHomePermissions(srcRole, source.home_permissions));
+    setEditUseRoleDefaults(false);
+    setEditActionPermissions(resolveActionPermissions(srcRole, source.action_permissions));
+    setEditUseActionDefaults(false);
+    if (!isPureIroningRole(editRole)) {
+      setEditCanIron(Boolean(source.can_iron));
+    }
+    toast.success(
+      `Otoritas disalin dari ${source.full_name || source.email} (klik Simpan Perubahan untuk menerapkan).`
+    );
+  };
+
   const handleRestoreRoleDefaults = () => {
     setEditHomePermissions(getDefaultHomePermissionsForRole(editRole));
     setEditUseRoleDefaults(true);
+    setEditActionPermissions(getDefaultActionPermissionsForRole(editRole));
+    setEditUseActionDefaults(true);
+    setCopySourceId('');
     if (isPureIroningRole(editRole)) {
       setEditCanIron(true);
     }
-    toast.info('Otoritas Beranda dikembalikan ke bawaan role (klik Simpan untuk menerapkan).');
+    toast.info('Seluruh otoritas dikembalikan ke bawaan role (klik Simpan untuk menerapkan).');
   };
 
   const handleSaveEditAccess = async (e: React.FormEvent) => {
@@ -525,6 +584,10 @@ export const EmployeesPage: React.FC = () => {
         persistedRole === 'owner' || editUseRoleDefaults
           ? null
           : sanitizeHomePermissionsForSave(editHomePermissions);
+      const actionPermsPayload =
+        persistedRole === 'owner' || editUseActionDefaults
+          ? null
+          : sanitizeActionPermissionsForSave(editActionPermissions);
 
       await authService.ownerUpdateEmployeeAccess({
         userId: editTarget.id,
@@ -534,6 +597,8 @@ export const EmployeesPage: React.FC = () => {
         canIron: effectiveCanIron,
         homePermissions: permsPayload,
         updatePermissions: true,
+        actionPermissions: actionPermsPayload,
+        updateActionPermissions: true,
       });
 
       await authService.ownerSyncManagerBranches({
@@ -774,7 +839,11 @@ export const EmployeesPage: React.FC = () => {
                         </Badge>
                       )}
                       {(() => {
-                        const customCount = countCustomOverrides(resolvedRole, emp.home_permissions);
+                        const customCount = countCustomOverrides(
+                          resolvedRole,
+                          emp.home_permissions,
+                          emp.action_permissions
+                        );
                         return customCount > 0 ? (
                           <Badge className="bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold gap-1">
                             <SlidersHorizontal className="h-3 w-3" />
@@ -1289,10 +1358,10 @@ export const EmployeesPage: React.FC = () => {
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
                   <div>
                     <h4 className="text-sm font-black text-slate-900">
-                      Atur Otoritas Beranda & Rangkap Setrika
+                      Atur Otoritas Beranda, Aksi Sensitif &amp; Rangkap Setrika
                     </h4>
                     <p className="text-xs text-slate-600">
-                      {editUseRoleDefaults
+                      {editUseRoleDefaults && editUseActionDefaults
                         ? 'Saat ini memakai pengaturan bawaan role.'
                         : 'Menggunakan pengaturan otoritas kustom untuk akun ini.'}
                     </p>
@@ -1307,6 +1376,32 @@ export const EmployeesPage: React.FC = () => {
                     <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
                     Kembalikan ke Bawaan Role
                   </Button>
+                </div>
+
+                {/* Copy permissions from another employee */}
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3 space-y-1.5">
+                  <Label className="text-xs font-extrabold text-blue-950 flex items-center gap-1.5">
+                    <Copy className="h-3.5 w-3.5 text-blue-600" />
+                    Salin Otoritas dari Karyawan Lain
+                  </Label>
+                  <Select value={copySourceId} onValueChange={handleCopyPermissionsFromEmployee}>
+                    <SelectTrigger className="h-10 bg-white text-xs font-semibold">
+                      <SelectValue placeholder="Pilih karyawan acuan untuk menyalin semua saklar & batas..." />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {employees
+                        .filter((e) => e.id !== editTarget?.id && e.role !== 'laundry_owner')
+                        .map((e) => {
+                          const r = e.app_role || 'kasir';
+                          return (
+                            <SelectItem key={e.id} value={e.id}>
+                              {e.full_name || e.email} ({ROLE_LABELS[r] || r} •{' '}
+                              {e.store_id ? getBranchShortNameById(e.store_id) : '-'})
+                            </SelectItem>
+                          );
+                        })}
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 {/* Single source of truth: public.users.can_iron */}
@@ -1386,11 +1481,217 @@ export const EmployeesPage: React.FC = () => {
 
                     {editRole === 'kepala_cabang' && (
                       <p className="text-[11px] text-slate-600 bg-white border rounded-lg px-3 py-2">
-                        <b>Catatan Keamanan Manager:</b> Pengaturan ini hanya mengatur tampilan beranda cabang dan tidak membuka akses ke Laporan Keuangan lintas cabang milik Owner.
+                        <b>Catatan Keamanan Manager:</b> Pengaturan ini hanya mengatur tampilan beranda cabang dan tidak membuka akses ke Laporan Keuangan lintas cabang milik Owner maupun Log Aktivitas.
                       </p>
                     )}
                   </>
                 )}
+
+                {/* Sensitive Action Permissions (Customizable for every non-owner role) */}
+                <div className="space-y-3 border-t border-slate-200 pt-3">
+                  <div>
+                    <p className="text-xs font-black uppercase tracking-wider text-slate-800">
+                      Otoritas Aksi Sensitif (Ditegakkan di UI &amp; RLS Supabase)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Atur izin diskon, harga, pengajuan/batal/refund, batas pengeluaran, sensor nomor WA, cetak ulang, rak, dan ketersediaan layanan.
+                    </p>
+                  </div>
+
+                  {/* Group 1: Diskon & Harga */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-700">
+                      Diskon &amp; Harga
+                    </p>
+                    {ACTION_PERMISSION_BOOL_ITEMS.filter((i) => i.group === 'discount_price').map(
+                      (item) => (
+                        <div
+                          key={item.key}
+                          className="rounded-xl border bg-white px-3 py-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900">{item.label}</p>
+                            <p className="text-[11px] text-slate-500">{item.description}</p>
+                          </div>
+                          <Switch
+                            checked={editActionPermissions[item.key]}
+                            onCheckedChange={(checked) => handleToggleActionBool(item.key, checked)}
+                          />
+                        </div>
+                      )
+                    )}
+                    {editActionPermissions.can_give_discount && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-bold text-indigo-950">
+                            Maks. Diskon Nominal (Rp) — opsional
+                          </Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            value={editActionPermissions.max_discount_amount ?? ''}
+                            onChange={(e) =>
+                              handleChangeActionNum('max_discount_amount', e.target.value)
+                            }
+                            placeholder="Kosong = tanpa batas"
+                            className="h-9 bg-white text-xs font-bold"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-bold text-indigo-950">
+                            Maks. Diskon Persentase (%) — opsional
+                          </Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={editActionPermissions.max_discount_percent ?? ''}
+                            onChange={(e) =>
+                              handleChangeActionNum('max_discount_percent', e.target.value)
+                            }
+                            placeholder="Contoh: 10 (kosong = tanpa batas)"
+                            className="h-9 bg-white text-xs font-bold"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Group 2: Pengajuan, Batal & Refund */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-rose-700">
+                      Pengajuan, Batal &amp; Refund
+                    </p>
+                    {ACTION_PERMISSION_BOOL_ITEMS.filter((i) => i.group === 'cancel_refund').map(
+                      (item) => (
+                        <div
+                          key={item.key}
+                          className="rounded-xl border bg-white px-3 py-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900">{item.label}</p>
+                            <p className="text-[11px] text-slate-500">{item.description}</p>
+                          </div>
+                          <Switch
+                            checked={editActionPermissions[item.key]}
+                            onCheckedChange={(checked) => handleToggleActionBool(item.key, checked)}
+                          />
+                        </div>
+                      )
+                    )}
+                    {editActionPermissions.can_cancel_order && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3 space-y-1">
+                        <Label className="text-[11px] font-bold text-rose-950">
+                          Batas Jam Pembatalan Langsung (cancel_window_hours) — opsional
+                        </Label>
+                        <Input
+                          type="number"
+                          min={0}
+                          value={editActionPermissions.cancel_window_hours ?? ''}
+                          onChange={(e) =>
+                            handleChangeActionNum('cancel_window_hours', e.target.value)
+                          }
+                          placeholder="0 = hanya hari/shift berjalan • 1 = maks 1 jam • kosong = tanpa batas"
+                          className="h-9 bg-white text-xs font-bold"
+                        />
+                        <p className="text-[10px] text-rose-800/80">
+                          Edit/batal mundur 30 hari tetap eksklusif Owner.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Group 3: Pengeluaran & Kas */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-amber-700">
+                      Pengeluaran &amp; Kas
+                    </p>
+                    <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3 space-y-1">
+                      <Label className="text-[11px] font-bold text-amber-950">
+                        Batas Nominal Pengeluaran Tanpa Foto Nota (Rp) — opsional
+                      </Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        value={editActionPermissions.max_expense_amount ?? ''}
+                        onChange={(e) =>
+                          handleChangeActionNum('max_expense_amount', e.target.value)
+                        }
+                        placeholder="Contoh: 100000 (kosong = foto nota selalu opsional)"
+                        className="h-9 bg-white text-xs font-bold"
+                      />
+                      <p className="text-[10px] text-amber-900/80">
+                        Opsi 1: Pengeluaran di atas batas ini wajib melampirkan foto nota (divalidasi di UI &amp; RLS Supabase).
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Group 4: Data Pelanggan & Laporan */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
+                      Data Pelanggan &amp; Laporan
+                    </p>
+                    {ACTION_PERMISSION_BOOL_ITEMS.filter((i) => i.group === 'customer_report').map(
+                      (item) => (
+                        <div
+                          key={item.key}
+                          className="rounded-xl border bg-white px-3 py-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900">{item.label}</p>
+                            <p className="text-[11px] text-slate-500">{item.description}</p>
+                          </div>
+                          <Switch
+                            checked={editActionPermissions[item.key]}
+                            onCheckedChange={(checked) => handleToggleActionBool(item.key, checked)}
+                          />
+                        </div>
+                      )
+                    )}
+                    <div className="rounded-xl border bg-white p-3 space-y-1">
+                      <Label className="text-[11px] font-bold text-slate-800">
+                        Batas Riwayat Order Selesai/Batal (Hari) — opsional
+                      </Label>
+                      <Input
+                        type="number"
+                        min={1}
+                        value={editActionPermissions.order_history_days ?? ''}
+                        onChange={(e) =>
+                          handleChangeActionNum('order_history_days', e.target.value)
+                        }
+                        placeholder="Contoh: 7 atau 30 (kosong = tanpa batas)"
+                        className="h-9 bg-white text-xs font-bold"
+                      />
+                      <p className="text-[10px] text-slate-500">
+                        Order antrean aktif tetap selalu tampil agar operasional tidak terganggu.
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Group 5: Operasional & Cetak */}
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-sky-700">
+                      Operasional &amp; Cetak
+                    </p>
+                    {ACTION_PERMISSION_BOOL_ITEMS.filter(
+                      (i) => i.group === 'operations_print'
+                    ).map((item) => (
+                      <div
+                        key={item.key}
+                        className="rounded-xl border bg-white px-3 py-2.5 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-900">{item.label}</p>
+                          <p className="text-[11px] text-slate-500">{item.description}</p>
+                        </div>
+                        <Switch
+                          checked={editActionPermissions[item.key]}
+                          onCheckedChange={(checked) => handleToggleActionBool(item.key, checked)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
 

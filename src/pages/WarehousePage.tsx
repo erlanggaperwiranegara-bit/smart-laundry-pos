@@ -65,7 +65,7 @@ const toMonthStr = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth()
 
 export const WarehousePage: React.FC = () => {
   usePageTitle('Gudang & Distribusi — Laundry Pro 88');
-  const { user } = useAuth();
+  const { user, actionPermissions } = useAuth();
   const { currentStore, userStores } = useStore();
   const queryClient = useQueryClient();
 
@@ -377,17 +377,19 @@ export const WarehousePage: React.FC = () => {
           <MessageCircle className="h-4 w-4 mr-1.5" />
           Kirim Rekap ke WA
         </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={exporting}
-          onClick={() => void handleExportExcel(txType)}
-          className="h-10 px-3.5 border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50 font-bold text-xs rounded-xl"
-        >
-          <FileSpreadsheet className="h-4 w-4 mr-1.5" />
-          Export Excel (.xlsx)
-        </Button>
+        {actionPermissions.can_export_excel && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={exporting}
+            onClick={() => void handleExportExcel(txType)}
+            className="h-10 px-3.5 border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50 font-bold text-xs rounded-xl"
+          >
+            <FileSpreadsheet className="h-4 w-4 mr-1.5" />
+            Export Excel (.xlsx)
+          </Button>
+        )}
       </div>
     </div>
   );

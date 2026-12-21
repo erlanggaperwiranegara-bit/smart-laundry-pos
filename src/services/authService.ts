@@ -2,7 +2,12 @@ import { createClient, type AuthChangeEvent, type Session } from '@supabase/supa
 import { supabase } from '@/integrations/supabase/client';
 import type { Database } from '@/integrations/supabase/types';
 import type { AppRole } from '@/types/laundryPro88';
-import type { HomePermissions88, PartialHomePermissions88 } from '@/utils/homePermissions';
+import type {
+  ActionPermissions88,
+  HomePermissions88,
+  PartialActionPermissions88,
+  PartialHomePermissions88,
+} from '@/utils/homePermissions';
 
 export interface StoreArchiveStats88 {
   store_id: string;
@@ -47,6 +52,7 @@ export interface User {
   can_iron?: boolean;
   all_branches?: boolean;
   home_permissions?: PartialHomePermissions88;
+  action_permissions?: PartialActionPermissions88;
   is_active: boolean;
 }
 
@@ -129,6 +135,7 @@ class AuthService {
     can_iron?: boolean | null;
     all_branches?: boolean | null;
     home_permissions?: PartialHomePermissions88;
+    action_permissions?: PartialActionPermissions88;
     is_active: boolean;
   }): User {
     const mapped: User = {
@@ -141,6 +148,7 @@ class AuthService {
       can_iron: Boolean(row.can_iron),
       all_branches: Boolean(row.all_branches),
       home_permissions: row.home_permissions ?? null,
+      action_permissions: row.action_permissions ?? null,
       is_active: row.is_active,
     };
     if (row.app_role) {
@@ -152,7 +160,7 @@ class AuthService {
   async fetchUserProfile(authUserId: string): Promise<User | null> {
     const { data, error } = await supabase
       .from('users')
-      .select('id, email, full_name, phone, role, app_role, store_id, can_iron, all_branches, home_permissions, is_active')
+      .select('id, email, full_name, phone, role, app_role, store_id, can_iron, all_branches, home_permissions, action_permissions, is_active')
       .eq('id', authUserId)
       .maybeSingle();
 
@@ -652,9 +660,11 @@ class AuthService {
     canIron?: boolean;
     homePermissions?: HomePermissions88 | null;
     updatePermissions?: boolean;
+    actionPermissions?: Record<string, boolean | number> | ActionPermissions88 | null;
+    updateActionPermissions?: boolean;
   }): Promise<void> {
     await this.requireAuthenticatedUserId();
-    const { error } = await (supabase as any).rpc('owner_update_employee_access', {
+    const { error } = await (supabase as any).rpc('owner_update_employee_access_v2', {
       p_user_id: params.userId,
       p_app_role: params.appRole ?? null,
       p_store_id: params.storeId ?? null,
@@ -662,6 +672,8 @@ class AuthService {
       p_can_iron: typeof params.canIron === 'boolean' ? params.canIron : null,
       p_home_permissions: params.homePermissions ?? null,
       p_update_permissions: Boolean(params.updatePermissions),
+      p_action_permissions: params.actionPermissions ?? null,
+      p_update_action_permissions: Boolean(params.updateActionPermissions),
     });
     if (error) {
       throw new Error(error.message || 'Gagal memperbarui otoritas karyawan');

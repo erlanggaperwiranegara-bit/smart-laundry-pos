@@ -27,8 +27,10 @@ import { useCreateServiceCategory, useServiceCategories } from '@/hooks/useServi
 import { useAuth } from '@/contexts/AuthContext';
 import {
   getBranchCodeByStore,
+  isAdminOrManagerRole,
   isOwnerRole,
 } from '@/types/laundryPro88';
+import { toggleServiceAvailabilityRpc } from '@/services/auditLogService';
 import { parsePackageWeightKgFromName } from '@/utils/ironingProductivity';
 import { isServiceInstant } from '@/utils/instantOrder';
 import {
@@ -82,10 +84,14 @@ const ServiceManagement = () => {
   usePageTitle('Manajemen Layanan');
 
   const navigate = useNavigate();
-  const { appRole } = useAuth();
+  const { appRole, actionPermissions } = useAuth();
   const { currentStore, userStores, switchStore } = useStore();
   const queryClient = useQueryClient();
   const isOwnerOnly = isOwnerRole(appRole);
+  const canEditMasterServices = isAdminOrManagerRole(appRole);
+  const canToggleAvailability =
+    canEditMasterServices || actionPermissions.can_manage_service_availability;
+  const [togglingServiceId, setTogglingServiceId] = useState<string | null>(null);
   const isMobile = useIsMobile();
   const FormDialog = isMobile ? Drawer : Dialog;
   const FormDialogContent = isMobile ? DrawerContent : DialogContent;
@@ -108,8 +114,30 @@ const ServiceManagement = () => {
   const { categories: allCategories, activeCategories } = useServiceCategories();
   const createCategoryMutation = useCreateServiceCategory();
 
-  // Use hooks to fetch and manage services
-  const { data: services = [], isLoading: loading, error } = useServices();
+  // Use hooks to fetch and manage services (include inactive so availability toggle can re-enable them)
+  const { data: services = [], isLoading: loading, error } = useServices(undefined, {
+    includeInactive: true,
+  });
+
+  const handleToggleServiceAvailability = async (service: ServiceData, nextActive: boolean) => {
+    setTogglingServiceId(service.id);
+    try {
+      await toggleServiceAvailabilityRpc(service.id, nextActive);
+      queryClient.invalidateQueries({ queryKey: ['services'] });
+      toast({
+        title: nextActive ? 'Layanan Diaktifkan' : 'Layanan Dinonaktifkan Sementara',
+        description: `${service.name} ${nextActive ? 'kembali tampil di POS.' : 'disembunyikan sementara dari POS.'}`,
+      });
+    } catch (err) {
+      toast({
+        title: 'Gagal Mengubah Ketersediaan',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan',
+        variant: 'destructive',
+      });
+    } finally {
+      setTogglingServiceId(null);
+    }
+  };
   const createServiceMutation = useCreateService();
   const updateServiceMutation = useUpdateService();
   const deleteServiceMutation = useDeleteService();
@@ -480,14 +508,16 @@ const ServiceManagement = () => {
                 </Button>
               </>
             )}
-            <Button
-              onClick={openCreateDialog}
-              className="flex items-center space-x-2"
-              disabled={isProcessing}
-            >
-              <Plus className="h-4 w-4" />
-              <span>Tambah Layanan</span>
-            </Button>
+            {canEditMasterServices && (
+              <Button
+                onClick={openCreateDialog}
+                className="flex items-center space-x-2"
+                disabled={isProcessing}
+              >
+                <Plus className="h-4 w-4" />
+                <span>Tambah Layanan</span>
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -559,7 +589,7 @@ const ServiceManagement = () => {
       )}
 
       {/* Mobile FAB */}
-      {isMobile && (
+      {isMobile && canEditMasterServices && (
         <Button
           onClick={openCreateDialog}
           disabled={isProcessing}
@@ -676,13 +706,16 @@ const ServiceManagement = () => {
           ) : isMobile ? (
             <div className="divide-y rounded-lg border bg-card">
               {filteredServices.map((service) => (
-                <button
+                <div
                   key={service.id}
-                  type="button"
-                  onClick={() => handleEdit(service)}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-muted/50"
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left"
                 >
-                  <div className="min-w-0 flex-1">
+                  <button
+                    type="button"
+                    disabled={!canEditMasterServices}
+                    onClick={() => canEditMasterServices && handleEdit(service)}
+                    className="min-w-0 flex-1 text-left active:bg-muted/50 disabled:opacity-100"
+                  >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-medium">{service.name}</span>
                       <div className="flex flex-shrink-0 flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
@@ -702,15 +735,27 @@ const ServiceManagement = () => {
                     </div>
                     <div className="truncate text-sm text-muted-foreground">
                       {resolveDynamicServiceCategoryName(service, allCategories)}
+                      {service.is_active === false ? ' · Nonaktif Sementara' : ''}
                       {isServiceInstant(service, allCategories)
                         ? ' · Instan (Langsung Selesai)'
                         : service.duration_value > 0
                           ? ` · ${service.duration_value} ${service.duration_unit === 'hours' ? 'jam' : 'hari'}`
                           : ''}
                     </div>
-                  </div>
-                  <ChevronRight className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-                </button>
+                  </button>
+                  {canToggleAvailability && (
+                    <Switch
+                      checked={service.is_active !== false}
+                      disabled={togglingServiceId === service.id}
+                      onCheckedChange={(checked) =>
+                        void handleToggleServiceAvailability(service, checked)
+                      }
+                    />
+                  )}
+                  {canEditMasterServices && (
+                    <ChevronRight className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
+                  )}
+                </div>
               ))}
             </div>
           ) : (
@@ -767,27 +812,50 @@ const ServiceManagement = () => {
                 </span>
               </div>
 
-              {/* Actions */}
-              <div className="flex space-x-2 pt-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleEdit(service)}
-                  className="flex-1"
-                >
-                  <Edit2 className="h-4 w-4 mr-1" />
-                  Edit
-                </Button>
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={() => handleDelete(service.id)}
-                  className="flex-1"
-                >
-                  <Trash2 className="h-4 w-4 mr-1" />
-                  Hapus
-                </Button>
-              </div>
+              {/* Availability Toggle (Owner, Manager, or staff with can_manage_service_availability) */}
+              {canToggleAvailability && (
+                <div className="flex items-center justify-between rounded-lg border bg-slate-50 px-3 py-2">
+                  <div className="text-xs">
+                    <p className="font-bold text-slate-800">Tersedia di POS</p>
+                    <p className="text-[11px] text-slate-500">
+                      {service.is_active !== false
+                        ? 'Aktif — bisa dipilih kasir'
+                        : 'Nonaktif sementara'}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={service.is_active !== false}
+                    disabled={togglingServiceId === service.id}
+                    onCheckedChange={(checked) =>
+                      void handleToggleServiceAvailability(service, checked)
+                    }
+                  />
+                </div>
+              )}
+
+              {/* Actions (Owner & Manager only; availability-only staff cannot alter master prices) */}
+              {canEditMasterServices && (
+                <div className="flex space-x-2 pt-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleEdit(service)}
+                    className="flex-1"
+                  >
+                    <Edit2 className="h-4 w-4 mr-1" />
+                    Edit
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => handleDelete(service.id)}
+                    className="flex-1"
+                  >
+                    <Trash2 className="h-4 w-4 mr-1" />
+                    Hapus
+                  </Button>
+                </div>
+              )}
             </CardContent>
           </Card>
         ))}

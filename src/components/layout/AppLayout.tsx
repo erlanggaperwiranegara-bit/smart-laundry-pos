@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  Activity,
   Archive,
   ArrowLeft,
   BarChart3,
@@ -185,6 +186,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             { label: 'Cabang & Toko', path: '/stores', icon: Building2 },
             { label: 'Laporan & Keuangan', path: '/revenue-report', icon: BarChart3 },
             { label: 'Karyawan & Akses', path: '/employees', icon: UserCog },
+            { label: 'Log Aktivitas', path: '/audit-logs', icon: Activity },
           ],
         },
       ]

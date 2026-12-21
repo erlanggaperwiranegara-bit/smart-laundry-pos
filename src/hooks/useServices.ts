@@ -101,11 +101,12 @@ export const DEFAULT_SERVICES: ServiceFormData[] = [
 ];
 
 // Hook to fetch services for the current store
-export const useServices = (category?: string) => {
+export const useServices = (category?: string, options?: { includeInactive?: boolean }) => {
   const { currentStore } = useStore();
-  
+  const includeInactive = Boolean(options?.includeInactive);
+
   return useQuery({
-    queryKey: ['services', currentStore?.store_id, category],
+    queryKey: ['services', currentStore?.store_id, category, includeInactive ? 'all' : 'active'],
     queryFn: async (): Promise<ServiceData[]> => {
       const storeId = currentStore?.store_id;
       if (!storeId) {
@@ -115,7 +116,8 @@ export const useServices = (category?: string) => {
       const readCachedServices = async (): Promise<ServiceData[]> => {
         const cached = await offlineDb.cachedServices.get(storeId);
         const services = cached?.services ?? [];
-        return category ? services.filter((s) => s.category === category) : services;
+        const activeFiltered = includeInactive ? services : services.filter((s) => s.is_active !== false);
+        return category ? activeFiltered.filter((s) => s.category === category) : activeFiltered;
       };
 
       if (!navigator.onLine) {
@@ -127,8 +129,11 @@ export const useServices = (category?: string) => {
           .from('services')
           .select('*')
           .eq('store_id', storeId)
-          .eq('is_active', true)
           .order('name', { ascending: true });
+
+        if (!includeInactive) {
+          query = query.eq('is_active', true);
+        }
 
         if (category) {
           query = query.eq('category', category);

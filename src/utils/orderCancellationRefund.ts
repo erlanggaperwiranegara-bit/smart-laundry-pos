@@ -10,6 +10,7 @@ import {
   type PaymentEvent88,
   type RevisionRequest,
 } from '@/types/laundryPro88';
+import { logAuditEvent } from '@/services/auditLogService';
 
 export type RefundMethodOption = 'cash' | 'transfer' | 'qris' | 'edc';
 
@@ -426,6 +427,38 @@ export async function executeOrderCancellationWithRefund(params: {
 
   if (orderErr) {
     throw new Error(orderErr.message || 'Gagal mengubah status pesanan menjadi dibatalkan');
+  }
+
+  // 6. Write immutable Owner audit log entries
+  void logAuditEvent({
+    storeId: order.store_id,
+    action: 'order_cancelled',
+    targetType: 'order',
+    targetId: order.id,
+    details: {
+      order_code: getOrderDisplayCode(order),
+      customer_name: order.customer_name,
+      total_amount: Number(order.total_amount || 0),
+      refund_amount: paidAmount,
+      refund_method: resolvedRefundMethod,
+      reason: reason.trim(),
+    },
+  });
+
+  if (paidAmount > 0 && refundCreated) {
+    void logAuditEvent({
+      storeId: order.store_id,
+      action: 'order_refund',
+      targetType: 'order',
+      targetId: order.id,
+      details: {
+        order_code: getOrderDisplayCode(order),
+        customer_name: order.customer_name,
+        refund_amount: paidAmount,
+        refund_method: resolvedRefundMethod,
+        reason: reason.trim(),
+      },
+    });
   }
 
   return {

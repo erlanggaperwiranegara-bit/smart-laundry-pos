@@ -62,12 +62,18 @@ import {
   normalizeCategoryKey,
   resolveDynamicServiceCategoryName,
 } from '@/utils/serviceCategories';
+import {
+  formatPhoneForUser,
+  validateDiscountByPermissions,
+} from '@/utils/homePermissions';
+import { logAuditEvent } from '@/services/auditLogService';
 
 interface CartLine {
   key: string;
   service: ServiceData;
   mode: 'kilo' | 'unit';
   qty: number; // kg if mode === 'kilo', count if mode === 'unit'
+  customPrice?: number | null; // only usable when actionPermissions.can_edit_price === true
 }
 
 const toLocalDatetimeInput = (date: Date) => {
@@ -79,7 +85,7 @@ const toLocalDatetimeInput = (date: Date) => {
 
 export const LaundryPro88POS: React.FC = () => {
   const { currentStore } = useStore();
-  const { user } = useAuth();
+  const { user, actionPermissions } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { customers, searchCustomers, getAllCustomers } = useCustomers();
@@ -175,6 +181,10 @@ export const LaundryPro88POS: React.FC = () => {
 
   // Pure instant cart always defaults directly to Lunas (completed)
   useEffect(() => {
+    if (!discountValidation.allowed) {
+      toast.error(discountValidation.reason || 'Diskon melebihi batas otoritas akun Anda.');
+      return;
+    }
     if (isPureInstantCart && paymentStatus !== 'completed') {
       setPaymentStatus('completed');
       setDpAmountInput('');
@@ -291,6 +301,30 @@ export const LaundryPro88POS: React.FC = () => {
     setCart((prev) => prev.map((l) => (l.key === key ? { ...l, qty } : l)));
   };
 
+  const updateCartPrice = (key: string, nextPrice: number) => {
+    if (!actionPermissions.can_edit_price) return;
+    if (!Number.isFinite(nextPrice) || nextPrice < 0) return;
+    setCart((prev) =>
+      prev.map((l) => (l.key === key ? { ...l, customPrice: Math.round(nextPrice) } : l))
+    );
+  };
+
+  const getLineUnitPrice = (line: CartLine): number => {
+    const basePrice =
+      line.mode === 'kilo'
+        ? Number(line.service.kilo_price || line.service.unit_price || 0)
+        : Number(line.service.unit_price || line.service.kilo_price || 0);
+    if (
+      actionPermissions.can_edit_price &&
+      typeof line.customPrice === 'number' &&
+      Number.isFinite(line.customPrice) &&
+      line.customPrice >= 0
+    ) {
+      return line.customPrice;
+    }
+    return basePrice;
+  };
+
   const toggleConditionFlag = (flag: string) => {
     setConditionFlags((prev) =>
       prev.includes(flag) ? prev.filter((f) => f !== flag) : [...prev, flag]
@@ -299,24 +333,25 @@ export const LaundryPro88POS: React.FC = () => {
 
   // Calculations
   const subtotal = useMemo(() => {
-    return cart.reduce((sum, line) => {
-      const price =
-        line.mode === 'kilo'
-          ? Number(line.service.kilo_price || line.service.unit_price || 0)
-          : Number(line.service.unit_price || line.service.kilo_price || 0);
-      return sum + price * line.qty;
-    }, 0);
-  }, [cart]);
+    return cart.reduce((sum, line) => sum + getLineUnitPrice(line) * line.qty, 0);
+  }, [cart, actionPermissions.can_edit_price]);
 
-  const discountValueNum = Math.max(0, Number(discountInput) || 0);
+  const discountValueNum = actionPermissions.can_give_discount
+    ? Math.max(0, Number(discountInput) || 0)
+    : 0;
   const discountAmount = useMemo(() => {
-    if (subtotal <= 0 || discountValueNum <= 0) return 0;
+    if (!actionPermissions.can_give_discount || subtotal <= 0 || discountValueNum <= 0) return 0;
     if (discountType === 'percent') {
       const clampedPct = Math.min(100, discountValueNum);
       return Math.round((subtotal * clampedPct) / 100);
     }
     return Math.min(subtotal, Math.round(discountValueNum));
-  }, [subtotal, discountType, discountValueNum]);
+  }, [actionPermissions.can_give_discount, subtotal, discountType, discountValueNum]);
+
+  const discountValidation = useMemo(
+    () => validateDiscountByPermissions(subtotal, discountAmount, actionPermissions),
+    [subtotal, discountAmount, actionPermissions]
+  );
 
   const totalAmount = Math.max(0, subtotal - discountAmount);
 
@@ -393,6 +428,10 @@ export const LaundryPro88POS: React.FC = () => {
     }
     if (hasInvalidTotalQtyPcs) {
       toast.error('Jumlah Total Potong Pakaian (pcs) harus berupa angka bulat minimal 1 pcs (atau kosongkan jika belum dihitung).');
+      return;
+    }
+    if (!discountValidation.allowed) {
+      toast.error(discountValidation.reason || 'Diskon melebihi batas otoritas akun Anda.');
       return;
     }
     if (isPureInstantCart && paymentStatus !== 'completed') {
@@ -485,10 +524,7 @@ export const LaundryPro88POS: React.FC = () => {
       }
 
       const itemsPayload: OrderItem88[] = cart.map((line) => {
-        const unitPrice =
-          line.mode === 'kilo'
-            ? Number(line.service.kilo_price || line.service.unit_price || 0)
-            : Number(line.service.unit_price || line.service.kilo_price || 0);
+        const unitPrice = getLineUnitPrice(line);
         const lineFlags = resolveServiceRoutingFlags(line.service, allCategories);
         const excludeIroning =
           lineFlags.skip_production || lineFlags.skip_iron || lineFlags.is_addon;
@@ -539,6 +575,47 @@ export const LaundryPro88POS: React.FC = () => {
         ...(insertedOrder as unknown as LaundryOrder88),
         order_items: itemsPayload,
       };
+
+      // Audit sensitive POS actions (manual discount & custom price edit)
+      if (discountAmount > 0) {
+        void logAuditEvent({
+          storeId,
+          action: 'manual_discount',
+          targetType: 'order',
+          targetId: insertedOrder.id,
+          details: {
+            order_code: getOrderDisplayCode(completeOrder),
+            customer_name: completeOrder.customer_name,
+            discount_type: discountType,
+            discount_value: discountValueNum,
+            discount_amount: discountAmount,
+            subtotal,
+          },
+        });
+      }
+      const editedPriceLines = cart.filter((line) => {
+        const basePrice =
+          line.mode === 'kilo'
+            ? Number(line.service.kilo_price || line.service.unit_price || 0)
+            : Number(line.service.unit_price || line.service.kilo_price || 0);
+        return getLineUnitPrice(line) !== basePrice;
+      });
+      if (editedPriceLines.length > 0) {
+        void logAuditEvent({
+          storeId,
+          action: 'price_edited',
+          targetType: 'order',
+          targetId: insertedOrder.id,
+          details: {
+            order_code: getOrderDisplayCode(completeOrder),
+            customer_name: completeOrder.customer_name,
+            edited_items: editedPriceLines.map((l) => ({
+              service_name: l.service.name,
+              new_price: getLineUnitPrice(l),
+            })),
+          },
+        });
+      }
 
       setCreatedOrder(completeOrder);
       setShowOutputDialog(true);
@@ -625,7 +702,9 @@ export const LaundryPro88POS: React.FC = () => {
                       className="w-full px-3.5 py-2.5 text-left hover:bg-blue-50 flex items-center justify-between gap-2"
                       onClick={() => {
                         setSelectedCustomer(c);
-                        setCustomerSearch(`${c.name} (${c.phone})`);
+                        setCustomerSearch(
+                          `${c.name} (${formatPhoneForUser(c.phone, actionPermissions.can_view_full_phone)})`
+                        );
                         setShowDropdown(false);
                       }}
                     >
@@ -637,7 +716,8 @@ export const LaundryPro88POS: React.FC = () => {
                           </span>
                         </p>
                         <p className="text-xs text-slate-500 truncate">
-                          {c.phone} • {c.address || 'Alamat belum diisi'}
+                          {formatPhoneForUser(c.phone, actionPermissions.can_view_full_phone)} •{' '}
+                          {c.address || 'Alamat belum diisi'}
                         </p>
                       </div>
                       <Badge variant="outline" className="text-[11px] flex-shrink-0">
@@ -659,7 +739,9 @@ export const LaundryPro88POS: React.FC = () => {
                       ••{getLast4Phone(selectedCustomer.phone)}
                     </Badge>
                   </div>
-                  <p className="text-xs text-slate-700">WA: {selectedCustomer.phone}</p>
+                  <p className="text-xs text-slate-700">
+                    WA: {formatPhoneForUser(selectedCustomer.phone, actionPermissions.can_view_full_phone)}
+                  </p>
                   <p className="text-xs text-slate-600">
                     Alamat: {selectedCustomer.address || '-'}
                   </p>
@@ -983,10 +1065,7 @@ export const LaundryPro88POS: React.FC = () => {
             ) : (
               <div className="space-y-2.5 max-h-52 overflow-y-auto pr-1">
                 {cart.map((line) => {
-                  const price =
-                    line.mode === 'kilo'
-                      ? Number(line.service.kilo_price || line.service.unit_price || 0)
-                      : Number(line.service.unit_price || line.service.kilo_price || 0);
+                  const price = getLineUnitPrice(line);
                   return (
                     <div
                       key={line.key}
@@ -996,10 +1075,28 @@ export const LaundryPro88POS: React.FC = () => {
                         <p className="text-xs font-bold text-slate-900 truncate">
                           {line.service.name}
                         </p>
-                        <p className="text-[11px] text-slate-500">
-                          {formatRp(price)}/{line.mode === 'kilo' ? 'kg' : 'pcs'} •{' '}
+                        <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1">
+                          {actionPermissions.can_edit_price ? (
+                            <span className="inline-flex items-center gap-1">
+                              <span>Rp</span>
+                              <Input
+                                type="number"
+                                min="0"
+                                value={price}
+                                onChange={(e) => updateCartPrice(line.key, Number(e.target.value) || 0)}
+                                className="w-20 h-6 text-[11px] px-1.5 bg-white font-bold"
+                                aria-label={`Edit harga ${line.service.name}`}
+                              />
+                              <span>/{line.mode === 'kilo' ? 'kg' : 'pcs'}</span>
+                            </span>
+                          ) : (
+                            <span>
+                              {formatRp(price)}/{line.mode === 'kilo' ? 'kg' : 'pcs'}
+                            </span>
+                          )}
+                          <span>•</span>
                           <b className="text-slate-800">{formatRp(price * line.qty)}</b>
-                        </p>
+                        </div>
                       </div>
                       <div className="flex items-center gap-1">
                         <Button
@@ -1057,57 +1154,84 @@ export const LaundryPro88POS: React.FC = () => {
               </div>
             )}
 
-            {/* STEP 3: DISCOUNT (% OR Rp) */}
-            <div className="rounded-xl border bg-slate-50/80 p-3 space-y-2">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                  <Percent className="h-3.5 w-3.5 text-rose-600" />
-                  Diskon (Opsional)
-                </Label>
-                <div className="inline-flex rounded-lg border bg-white p-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDiscountType('percent');
-                      setDiscountInput('');
-                    }}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
-                      discountType === 'percent' ? 'bg-blue-600 text-white' : 'text-slate-600'
-                    }`}
-                  >
-                    Persentase (%)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDiscountType('fixed');
-                      setDiscountInput('');
-                    }}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
-                      discountType === 'fixed' ? 'bg-blue-600 text-white' : 'text-slate-600'
-                    }`}
-                  >
-                    Nominal (Rp)
-                  </button>
+            {/* STEP 3: DISCOUNT (% OR Rp) — gated by actionPermissions.can_give_discount */}
+            {actionPermissions.can_give_discount && (
+              <div className="rounded-xl border bg-slate-50/80 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                    <Percent className="h-3.5 w-3.5 text-rose-600" />
+                    Diskon (Opsional)
+                  </Label>
+                  <div className="inline-flex rounded-lg border bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountType('percent');
+                        setDiscountInput('');
+                      }}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
+                        discountType === 'percent' ? 'bg-blue-600 text-white' : 'text-slate-600'
+                      }`}
+                    >
+                      Persentase (%)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountType('fixed');
+                        setDiscountInput('');
+                      }}
+                      className={`px-2.5 py-1 text-xs font-semibold rounded-md ${
+                        discountType === 'fixed' ? 'bg-blue-600 text-white' : 'text-slate-600'
+                      }`}
+                    >
+                      Nominal (Rp)
+                    </button>
+                  </div>
                 </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Input
-                  type="number"
-                  min="0"
-                  max={discountType === 'percent' ? 100 : undefined}
-                  value={discountInput}
-                  onChange={(e) => setDiscountInput(e.target.value)}
-                  placeholder={discountType === 'percent' ? 'Contoh: 10 (untuk 10%)' : 'Contoh: 5000'}
-                  className="bg-white h-9"
-                />
-                {discountAmount > 0 && (
-                  <Badge variant="destructive" className="whitespace-nowrap">
-                    -{formatRp(discountAmount)}
-                  </Badge>
+                <div className="flex items-center gap-2">
+                  <Input
+                    type="number"
+                    min="0"
+                    max={
+                      discountType === 'percent'
+                        ? actionPermissions.max_discount_percent ?? 100
+                        : actionPermissions.max_discount_amount ?? undefined
+                    }
+                    value={discountInput}
+                    onChange={(e) => setDiscountInput(e.target.value)}
+                    placeholder={
+                      discountType === 'percent' ? 'Contoh: 10 (untuk 10%)' : 'Contoh: 5000'
+                    }
+                    className="bg-white h-9"
+                  />
+                  {discountAmount > 0 && (
+                    <Badge variant="destructive" className="whitespace-nowrap">
+                      -{formatRp(discountAmount)}
+                    </Badge>
+                  )}
+                </div>
+                {(actionPermissions.max_discount_amount !== null ||
+                  actionPermissions.max_discount_percent !== null) && (
+                  <p className="text-[11px] text-slate-500">
+                    Batas otoritas diskon:{' '}
+                    {actionPermissions.max_discount_percent !== null
+                      ? `maks ${actionPermissions.max_discount_percent}%`
+                      : ''}
+                    {actionPermissions.max_discount_percent !== null &&
+                    actionPermissions.max_discount_amount !== null
+                      ? ' • '
+                      : ''}
+                    {actionPermissions.max_discount_amount !== null
+                      ? `maks ${formatRp(actionPermissions.max_discount_amount)}`
+                      : ''}
+                  </p>
+                )}
+                {!discountValidation.allowed && (
+                  <p className="text-xs font-bold text-rose-600">{discountValidation.reason}</p>
                 )}
               </div>
-            </div>
+            )}
 
             {/* Totals Breakdown */}
             <div className="rounded-xl bg-slate-900 text-white p-3.5 space-y-1">
@@ -1298,6 +1422,7 @@ export const LaundryPro88POS: React.FC = () => {
                 cart.length === 0 ||
                 isAddonOnlyInvalid ||
                 hasInvalidTotalQtyPcs ||
+                !discountValidation.allowed ||
                 isCashShort
               }
               onClick={handleSubmitOrder}

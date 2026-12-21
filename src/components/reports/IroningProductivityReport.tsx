@@ -15,6 +15,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -82,6 +83,7 @@ function toLocalDateStr(d: Date): string {
 }
 
 export const IroningProductivityReport: React.FC<IroningProductivityReportProps> = ({ mode }) => {
+  const { actionPermissions } = useAuth();
   const { currentStore, userStores } = useStore();
   const isOwner = mode === 'owner';
 
@@ -428,15 +430,17 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
                 <RefreshCw className={`h-4 w-4 mr-1.5 ${isRefetching ? 'animate-spin' : ''}`} />
                 Segarkan
               </Button>
-              <Button
-                type="button"
-                disabled={exporting || isLoading}
-                onClick={() => void handleExportExcel()}
-                className="h-10 px-4 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl"
-              >
-                <FileSpreadsheet className="h-4 w-4 mr-1.5" />
-                {exporting ? 'Menyiapkan...' : 'Export Excel (.xlsx)'}
-              </Button>
+              {actionPermissions.can_export_excel && (
+                <Button
+                  type="button"
+                  disabled={exporting || isLoading}
+                  onClick={() => void handleExportExcel()}
+                  className="h-10 px-4 bg-purple-600 hover:bg-purple-700 text-white font-extrabold rounded-xl"
+                >
+                  <FileSpreadsheet className="h-4 w-4 mr-1.5" />
+                  {exporting ? 'Menyiapkan...' : 'Export Excel (.xlsx)'}
+                </Button>
+              )}
             </div>
           </div>
 

@@ -6,7 +6,9 @@ import { useToast } from '@/hooks/use-toast';
 import { ROLE_LABELS, type AppRole } from '@/types/laundryPro88';
 import {
   canUserIron,
+  resolveActionPermissions,
   resolveHomePermissions,
+  type ActionPermissions88,
   type HomePermissions88,
 } from '@/utils/homePermissions';
 
@@ -15,6 +17,7 @@ interface AuthContextType {
   appRole: AppRole;
   canIron: boolean;
   homePermissions: HomePermissions88;
+  actionPermissions: ActionPermissions88;
   clockInAt: string | null;
   session: Session | null;
   loading: boolean;
@@ -322,12 +325,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     user?.app_role ?? (user?.role === 'laundry_owner' ? 'owner' : 'kasir');
   const resolvedCanIron = canUserIron(user, resolvedAppRole);
   const resolvedHomePermissions = resolveHomePermissions(resolvedAppRole, user?.home_permissions);
+  const resolvedActionPermissions = resolveActionPermissions(
+    resolvedAppRole,
+    user?.action_permissions
+  );
 
   const value: AuthContextType = {
     user,
     appRole: resolvedAppRole,
     canIron: resolvedCanIron,
     homePermissions: resolvedHomePermissions,
+    actionPermissions: resolvedActionPermissions,
     clockInAt,
     session,
     loading,

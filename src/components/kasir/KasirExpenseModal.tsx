@@ -25,6 +25,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
+import { useAuth } from '@/contexts/AuthContext';
 import { compressImageFile } from '@/utils/imageCompression';
 import {
   EXPENSE_FUNDING_LABELS,
@@ -71,6 +72,7 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
   cashierName,
   onExpenseAdded,
 }) => {
+  const { actionPermissions } = useAuth();
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -180,8 +182,11 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
   const needsEmployee = category === 'kasbon';
   const customCatValid = !needsCustomCat || customCategory.trim().length > 0;
   const employeeValid = !needsEmployee || employeeName.trim().length > 0;
+  const maxExpenseNoPhoto = actionPermissions.max_expense_amount;
+  const requiresReceiptPhoto =
+    maxExpenseNoPhoto !== null && amount > maxExpenseNoPhoto && !receiptPhotoUrl;
 
-  // Photo is now OPTIONAL!
+  // Photo is optional unless amount exceeds max_expense_amount (Option 1)
   const canSubmit =
     !saving &&
     !compressing &&
@@ -189,7 +194,8 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
     amount > 0 &&
     description.trim().length > 0 &&
     customCatValid &&
-    employeeValid;
+    employeeValid &&
+    !requiresReceiptPhoto;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -198,6 +204,10 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
         toast.error('Ketik nama kategori custom untuk pilihan Lainnya.');
       } else if (!employeeValid) {
         toast.error('Isi nama karyawan yang melakukan Kasbon.');
+      } else if (requiresReceiptPhoto && maxExpenseNoPhoto !== null) {
+        toast.error(
+          `Pengeluaran di atas ${formatRp(maxExpenseNoPhoto)} wajib melampirkan foto nota/struk.`
+        );
       } else {
         toast.error('Lengkapi tanggal, nominal, dan catatan pengeluaran.');
       }
@@ -433,12 +443,14 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
               />
             </div>
 
-            {/* Optional Receipt Photo Upload (Compressed <= 200KB if provided) */}
+            {/* Receipt Photo Upload (Optional by default; REQUIRED if amount > max_expense_amount per Option 1) */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between flex-wrap gap-1.5">
                 <Label className="font-bold text-sm flex items-center gap-1.5 text-slate-700">
                   <Camera className="h-4 w-4 text-slate-600" />
-                  Foto Nota / Struk Pembelian (Opsional)
+                  {maxExpenseNoPhoto !== null && amount > maxExpenseNoPhoto
+                    ? 'Foto Nota / Struk Pembelian (WAJIB *)'
+                    : 'Foto Nota / Struk Pembelian (Opsional)'}
                 </Label>
                 {photoCompressionInfo && (
                   <Badge className="bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px]">
@@ -446,6 +458,11 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
                   </Badge>
                 )}
               </div>
+              {requiresReceiptPhoto && maxExpenseNoPhoto !== null && (
+                <div className="rounded-xl border-2 border-amber-300 bg-amber-50 p-2.5 text-xs font-bold text-amber-950">
+                  Nominal di atas batas {formatRp(maxExpenseNoPhoto)} — wajib melampirkan foto nota/struk sebelum menyimpan.
+                </div>
+              )}
 
               <input
                 ref={fileInputRef}

@@ -25,6 +25,7 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useStore } from '@/contexts/StoreContext';
 import { useThermalPrinter } from '@/contexts/ThermalPrinterContext';
+import { recordReceiptReprint } from '@/services/auditLogService';
 import { PrinterSettingsModal } from '@/components/thermal/PrinterSettingsModal';
 import {
   PRINT_METHOD_LABELS,
@@ -91,7 +92,8 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
   const [activeTab, setActiveTab] = useState<'wa' | 'thermal' | 'sticker'>('wa');
   const [previewFullTerms, setPreviewFullTerms] = useState(false);
   const [printerSettingsOpen, setPrinterSettingsOpen] = useState(false);
-  const { user } = useAuth();
+  const [reprintCount, setReprintCount] = useState<number>(0);
+  const { user, actionPermissions } = useAuth();
   const { userStores, currentStore } = useStore();
   const {
     settings: printerSettings,
@@ -109,7 +111,8 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
   useEffect(() => {
     setActiveTab('wa');
     setPreviewFullTerms(false);
-  }, [order?.id, open]);
+    setReprintCount(Number(order?.reprint_count || 0));
+  }, [order?.id, order?.reprint_count, open]);
 
   // Dynamically resolve branch metadata by order.store_id
   const matchedStore = order
@@ -197,7 +200,23 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
     }
   };
 
+  const isReprintBlocked = reprintCount >= 1 && !actionPermissions.can_reprint_receipt;
+
   const handlePrintReceipt = async (includeFullTerms = false) => {
+    if (isReprintBlocked) {
+      toast.error('Otoritas ditolak: akun Anda tidak diizinkan mencetak ulang struk.');
+      return;
+    }
+    try {
+      const nextCount = await recordReceiptReprint(
+        order.id,
+        includeFullTerms ? 'receipt_full_terms' : 'receipt_compact'
+      );
+      setReprintCount(nextCount);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memvalidasi izin cetak ulang');
+      return;
+    }
     const html = generateThermalPrintBundleHtml(
       order,
       resolvedStore,
@@ -378,10 +397,15 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                   </Button>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {reprintCount > 0 && (
+                    <Badge variant="outline" className="text-[11px] font-bold bg-slate-50 text-slate-700">
+                      Sudah dicetak {reprintCount}x
+                    </Badge>
+                  )}
                   <Button
                     type="button"
-                    disabled={isPrinting}
+                    disabled={isPrinting || isReprintBlocked}
                     className="h-10 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs"
                     onClick={() => {
                       setPreviewFullTerms(false);
@@ -389,12 +413,16 @@ export const OrderOutputActionsDialog: React.FC<OrderOutputActionsDialogProps> =
                     }}
                   >
                     <Printer className="h-4 w-4 mr-1.5" />
-                    Cetak Struk ({paperWidth}mm)
+                    {isReprintBlocked
+                      ? 'Cetak Ulang Dibatasi'
+                      : reprintCount >= 1
+                        ? `Cetak Ulang Struk (${paperWidth}mm)`
+                        : `Cetak Struk (${paperWidth}mm)`}
                   </Button>
                   {!isInstantOrder && (
                     <Button
                       type="button"
-                      disabled={isPrinting}
+                      disabled={isPrinting || isReprintBlocked}
                       variant="outline"
                       className="h-10 border-blue-300 text-blue-900 hover:bg-blue-50 font-bold text-xs"
                       onClick={() => {

@@ -13,6 +13,7 @@ import {
   MessageCircle,
   PackageCheck,
   Phone,
+  Play,
   Plus,
   Printer,
   QrCode,
@@ -22,6 +23,9 @@ import {
   Sparkles,
   UserCheck,
   Waves,
+  Wrench,
+  X,
+  Zap,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -36,6 +40,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
 import { CloseShiftModal } from '@/components/kasir/CloseShiftModal';
 import { QuickPickupModal } from '@/components/kasir/QuickPickupModal';
 import { KasirExpenseModal } from '@/components/kasir/KasirExpenseModal';
@@ -51,10 +56,10 @@ import { OrderOutputActionsDialog } from '@/components/pos/OrderOutputActionsDia
 import {
   STATUS_META,
   buildIroningWAMessage,
+  buildOrderCreatedWAMessage,
   buildReadyPickupWAMessage,
   buildWashingWAMessage,
   buildWhatsAppUrl,
-  formatDateTimeID,
   formatPaymentStatusLabel,
   formatRp,
   formatTimeID,
@@ -74,23 +79,46 @@ import {
   isOrderKasirOnly,
   isOrderNonIroningSetrika,
 } from '@/utils/orderRouting';
-import { getAllowedKasirTabs, type KasirHomeTab } from '@/utils/homePermissions';
+import {
+  formatPhoneForUser,
+  getAllowedKasirTabs,
+  type KasirHomeTab,
+} from '@/utils/homePermissions';
+import { computeEstimatedSessionWIB, formatDateTimeWIB } from '@/utils/estimatedSession';
+import {
+  getCompletedTodayOrders,
+  getUnifiedOrderStatusBadge,
+  searchKasirOrders,
+} from '@/utils/kasirSearch';
+import { logAuditEvent } from '@/services/auditLogService';
 
 const NEAR_DEADLINE_MS = 6 * 3600 * 1000;
 
 export const KasirHomeView: React.FC = () => {
-  const { user, canIron, homePermissions, clockInAt, signOut } = useAuth();
+  const { user, canIron, homePermissions, actionPermissions, clockInAt, signOut } = useAuth();
   const { currentStore } = useStore();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   const allowedTabs = useMemo(() => getAllowedKasirTabs(homePermissions), [homePermissions]);
   const [activeTab, setActiveTab] = useState<KasirHomeTab>(() => allowedTabs[0] || 'washer_dryer');
+  const [quickSearchInput, setQuickSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [showCompletedToday, setShowCompletedToday] = useState(false);
+  const [claimingOrderId, setClaimingOrderId] = useState<string | null>(null);
   const [showCloseShift, setShowCloseShift] = useState(false);
   const [showQuickPickup, setShowQuickPickup] = useState(false);
   const [showExpenseModal, setShowExpenseModal] = useState(false);
   const [showPrinterSettings, setShowPrinterSettings] = useState(false);
   const { settings: printerSettings, connectionStatus: printerConnStatus } = useThermalPrinter();
+
+  // Debounce Find Otomatis (~200ms) for smooth instant filtering across all tabs
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(quickSearchInput.trim());
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [quickSearchInput]);
 
   // Keep activeTab always synced to the first allowed tab if Owner disables a tab
   useEffect(() => {
@@ -196,6 +224,19 @@ export const KasirHomeView: React.FC = () => {
     [orders]
   );
 
+  // New Tab 2: Antrean Setrika — dryer_done (Setrika Saja, Satuan, Sepatu/Tas/Dry Clean/Sandal, & selesai dryer belum diklaim)
+  const ironingQueueOrders = useMemo(
+    () =>
+      orders
+        .filter((o) => o.execution_status === 'dryer_done')
+        .sort((a, b) => {
+          const aTime = a.created_at ? new Date(a.created_at).getTime() : 0;
+          const bTime = b.created_at ? new Date(b.created_at).getTime() : 0;
+          return bTime - aTime;
+        }),
+    [orders]
+  );
+
   const ironingProgressOrders = useMemo(
     () =>
       orders
@@ -229,14 +270,27 @@ export const KasirHomeView: React.FC = () => {
     });
   }, [orders]);
 
-  const displayedOrders =
-    activeTab === 'washer_dryer'
-      ? washerDryerOrders
-      : activeTab === 'ironing_progress'
-        ? ironingProgressOrders
-        : activeTab === 'ready_rack'
-          ? readyRackOrders
-          : attentionOrders;
+  const completedTodayOrders = useMemo(() => getCompletedTodayOrders(orders), [orders]);
+
+  const isSearching = debouncedSearch.length > 0;
+  const searchResultOrders = useMemo(
+    () => (isSearching ? searchKasirOrders(orders, debouncedSearch, storeId) : []),
+    [isSearching, orders, debouncedSearch, storeId]
+  );
+
+  const displayedOrders = isSearching
+    ? searchResultOrders
+    : showCompletedToday
+      ? completedTodayOrders
+      : activeTab === 'washer_dryer'
+        ? washerDryerOrders
+        : activeTab === 'ironing_queue'
+          ? ironingQueueOrders
+          : activeTab === 'ironing_progress'
+            ? ironingProgressOrders
+            : activeTab === 'ready_rack'
+              ? readyRackOrders
+              : attentionOrders;
 
   // Handlers
   const handleStartWasher = async (order: LaundryOrder88, washerPcs: number) => {
@@ -373,6 +427,40 @@ export const KasirHomeView: React.FC = () => {
     );
   };
 
+  const handleSendOrderCreatedWA = (order: LaundryOrder88) => {
+    const msg = buildOrderCreatedWAMessage(order, buildCurrentStoreWAMeta());
+    window.open(buildWhatsAppUrl(order.customer_phone, msg), '_blank', 'noopener,noreferrer');
+    toast.success(`Nota Digital WA dibuka untuk ${order.customer_name}`);
+  };
+
+  // Claim order directly from Antrean Setrika (ONLY for dual-role kasir/manager with can_iron = true!)
+  const handleClaimStartIroning = async (order: LaundryOrder88) => {
+    if (!canIron || !user?.id || !storeId) return;
+    setClaimingOrderId(order.id);
+    try {
+      const startedAt = new Date().toISOString();
+      await updateOrder(order, {
+        execution_status: 'ironing',
+        ironing_staff_id: user.id,
+        ironing_staff_name: cashierName,
+        ironing_started_at: startedAt,
+        mismatch_stage: null,
+        mismatch_note: null,
+      });
+      toast.success(
+        `${getOrderDisplayCode(order)} mulai dikerjakan (${cashierName}) → pindah ke Sedang Disetrika!`
+      );
+      if (homePermissions.show_tab_ironing_progress) {
+        setShowCompletedToday(false);
+        setActiveTab('ironing_progress');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memulai setrika');
+    } finally {
+      setClaimingOrderId(null);
+    }
+  };
+
   const handleSubmitRevision = async (
     order: LaundryOrder88,
     payload: {
@@ -382,6 +470,10 @@ export const KasirHomeView: React.FC = () => {
       proposedTotal?: number;
     }
   ) => {
+    if (!actionPermissions.can_request_refund) {
+      toast.error('Otoritas ditolak: akun Anda tidak memiliki izin mengajukan batal / revisi / refund.');
+      return;
+    }
     await updateOrder(order, {
       revision_request: {
         type: payload.type,
@@ -391,6 +483,19 @@ export const KasirHomeView: React.FC = () => {
         requested_by: cashierName,
         requested_at: new Date().toISOString(),
         status: 'pending',
+      },
+    });
+    void logAuditEvent({
+      storeId: order.store_id,
+      action: 'order_cancel_requested',
+      targetType: 'order',
+      targetId: order.id,
+      details: {
+        order_code: getOrderDisplayCode(order),
+        customer_name: order.customer_name,
+        request_type: payload.type,
+        reason: payload.reason,
+        proposed_total: payload.proposedTotal ?? null,
       },
     });
     toast.success(
@@ -437,6 +542,17 @@ export const KasirHomeView: React.FC = () => {
               >
                 <Sparkles className="h-5 w-5 mr-2" />
                 Setrika
+              </Button>
+            )}
+            {actionPermissions.can_manage_service_availability && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => navigate('/services')}
+                className="h-12 px-3.5 text-sm font-bold border-cyan-300 text-cyan-900 bg-cyan-50/70 hover:bg-cyan-100 rounded-xl"
+              >
+                <Wrench className="h-4 w-4 mr-1.5" />
+                Status Layanan
               </Button>
             )}
             {homePermissions.can_record_expense && (
@@ -609,123 +725,244 @@ export const KasirHomeView: React.FC = () => {
       </div>
       )}
 
-      {/* d. DAFTAR KERJA RINGKAS (TAB CEPAT SESUAI OTORITAS) */}
+      {/* d. FIND OTOMATIS & DAFTAR KERJA RINGKAS (TAB CEPAT SESUAI OTORITAS) */}
       {allowedTabs.length > 0 ? (
       <Card className="border-slate-200 shadow-sm rounded-2xl bg-white">
         <CardContent className="p-4 sm:p-5 space-y-4">
-          <div
-            className={`grid grid-cols-1 gap-2 ${
-              allowedTabs.length >= 4
-                ? 'sm:grid-cols-2 lg:grid-cols-4'
-                : allowedTabs.length === 3
-                  ? 'sm:grid-cols-3'
-                  : allowedTabs.length === 2
-                    ? 'sm:grid-cols-2'
-                    : ''
-            }`}
-          >
-            {homePermissions.show_tab_washer_dryer && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('washer_dryer')}
-                className={`min-h-[54px] rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
-                  activeTab === 'washer_dryer'
-                    ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
-                    : 'bg-blue-50/50 text-blue-900 border-blue-200 hover:bg-blue-50'
-                }`}
-              >
-                <Waves className="h-5 w-5 shrink-0" />
-                <span>Masuk Washer & Dryer</span>
-                <Badge
-                  className={
-                    activeTab === 'washer_dryer'
-                      ? 'bg-white text-blue-700 font-black'
-                      : 'bg-blue-100 text-blue-800 font-black'
-                  }
+          {/* Find Otomatis (Cross-Tab Instant Search, debounce ~200ms) + Selesai Hari Ini shortcut */}
+          <div className="flex flex-col md:flex-row md:items-center gap-2.5">
+            <div className="relative flex-1">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Input
+                value={quickSearchInput}
+                onChange={(e) => {
+                  setQuickSearchInput(e.target.value);
+                  if (e.target.value.trim()) setShowCompletedToday(false);
+                }}
+                placeholder="Cari cepat (Kode Order / Nama / No. WA / Layanan)..."
+                aria-label="Cari cepat lintas tab"
+                className="h-12 pl-10 pr-10 text-sm sm:text-base font-semibold bg-slate-50/70 border-2 border-slate-200 focus:bg-white rounded-xl"
+              />
+              {quickSearchInput && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickSearchInput('');
+                    setDebouncedSearch('');
+                  }}
+                  aria-label="Bersihkan pencarian"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 h-8 w-8 rounded-lg flex items-center justify-center text-slate-500 hover:bg-slate-200 hover:text-slate-900"
                 >
-                  {washerDryerOrders.length}
-                </Badge>
-              </button>
-            )}
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
 
-            {homePermissions.show_tab_ironing_progress && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('ironing_progress')}
-                className={`min-h-[54px] rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
-                  activeTab === 'ironing_progress'
-                    ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
-                    : ironingProgressOrders.length > 0
-                      ? 'bg-purple-50 text-purple-900 border-purple-300 hover:bg-purple-100'
-                      : 'bg-purple-50/40 text-purple-900 border-purple-200 hover:bg-purple-50'
-                }`}
+            <button
+              type="button"
+              onClick={() => {
+                setQuickSearchInput('');
+                setDebouncedSearch('');
+                setShowCompletedToday((prev) => !prev);
+              }}
+              className={`min-h-[48px] px-3.5 rounded-xl border-2 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 whitespace-nowrap transition-all ${
+                showCompletedToday && !isSearching
+                  ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                  : 'bg-emerald-50/60 text-emerald-950 border-emerald-200 hover:bg-emerald-100/70'
+              }`}
+            >
+              <Zap className="h-4 w-4 shrink-0" />
+              <span>Selesai Hari Ini (Instan/Ambil)</span>
+              <Badge
+                className={
+                  showCompletedToday && !isSearching
+                    ? 'bg-white text-slate-900 font-black'
+                    : 'bg-emerald-200 text-emerald-950 font-black'
+                }
               >
-                <Sparkles className="h-5 w-5 shrink-0" />
-                <span>Sedang Disetrika</span>
-                <Badge
-                  className={
-                    activeTab === 'ironing_progress'
-                      ? 'bg-white text-purple-700 font-black'
-                      : 'bg-purple-200 text-purple-900 font-black'
-                  }
-                >
-                  {ironingProgressOrders.length}
-                </Badge>
-              </button>
-            )}
-
-            {homePermissions.show_tab_ready_rack && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('ready_rack')}
-                className={`min-h-[54px] rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
-                  activeTab === 'ready_rack'
-                    ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
-                    : 'bg-emerald-50/50 text-emerald-900 border-emerald-200 hover:bg-emerald-50'
-                }`}
-              >
-                <PackageCheck className="h-5 w-5 shrink-0" />
-                <span>Siap Diambil di Rak</span>
-                <Badge
-                  className={
-                    activeTab === 'ready_rack'
-                      ? 'bg-white text-emerald-700 font-black'
-                      : 'bg-emerald-100 text-emerald-800 font-black'
-                  }
-                >
-                  {readyRackOrders.length}
-                </Badge>
-              </button>
-            )}
-
-            {homePermissions.show_tab_hold && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('attention')}
-                className={`min-h-[54px] rounded-xl border-2 px-3.5 py-2.5 text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
-                  activeTab === 'attention'
-                    ? 'bg-red-600 text-white border-red-700 shadow-sm'
-                    : attentionOrders.length > 0
-                      ? 'bg-red-50 text-red-800 border-red-300 hover:bg-red-100'
-                      : 'bg-slate-50 text-slate-700 border-slate-200'
-                }`}
-              >
-                <AlertTriangle className="h-5 w-5 shrink-0" />
-                <span>Tertahan / Perhatian</span>
-                <Badge
-                  className={
-                    activeTab === 'attention'
-                      ? 'bg-white text-red-700 font-black'
-                      : attentionOrders.length > 0
-                        ? 'bg-red-200 text-red-900 font-black'
-                        : 'bg-slate-200 text-slate-700 font-black'
-                  }
-                >
-                  {attentionOrders.length}
-                </Badge>
-              </button>
-            )}
+                {completedTodayOrders.length}
+              </Badge>
+            </button>
           </div>
+
+          {isSearching ? (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-blue-950">
+              <span>
+                Hasil <b>Find Otomatis</b> lintas seluruh status (termasuk Antrean Setrika &amp; Self Service) untuk{' '}
+                <b>&ldquo;{debouncedSearch}&rdquo;</b>: <b>{searchResultOrders.length} order</b>
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setQuickSearchInput('');
+                  setDebouncedSearch('');
+                }}
+                className="h-8 text-xs font-bold bg-white"
+              >
+                <X className="h-3.5 w-3.5 mr-1" />
+                Kembali ke Tab
+              </Button>
+            </div>
+          ) : (
+            <div
+              className={`grid grid-cols-1 gap-2 ${
+                allowedTabs.length >= 5
+                  ? 'sm:grid-cols-2 lg:grid-cols-5'
+                  : allowedTabs.length === 4
+                    ? 'sm:grid-cols-2 lg:grid-cols-4'
+                    : allowedTabs.length === 3
+                      ? 'sm:grid-cols-3'
+                      : allowedTabs.length === 2
+                        ? 'sm:grid-cols-2'
+                        : ''
+              }`}
+            >
+              {homePermissions.show_tab_washer_dryer && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCompletedToday(false);
+                    setActiveTab('washer_dryer');
+                  }}
+                  className={`min-h-[54px] rounded-xl border-2 px-3 py-2.5 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                    !showCompletedToday && activeTab === 'washer_dryer'
+                      ? 'bg-blue-600 text-white border-blue-700 shadow-sm'
+                      : 'bg-blue-50/50 text-blue-900 border-blue-200 hover:bg-blue-50'
+                  }`}
+                >
+                  <Waves className="h-4 w-4 shrink-0" />
+                  <span>Masuk Washer &amp; Dryer</span>
+                  <Badge
+                    className={
+                      !showCompletedToday && activeTab === 'washer_dryer'
+                        ? 'bg-white text-blue-700 font-black'
+                        : 'bg-blue-100 text-blue-800 font-black'
+                    }
+                  >
+                    {washerDryerOrders.length}
+                  </Badge>
+                </button>
+              )}
+
+              {homePermissions.show_tab_ironing_queue && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCompletedToday(false);
+                    setActiveTab('ironing_queue');
+                  }}
+                  className={`min-h-[54px] rounded-xl border-2 px-3 py-2.5 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                    !showCompletedToday && activeTab === 'ironing_queue'
+                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-sm'
+                      : ironingQueueOrders.length > 0
+                        ? 'bg-indigo-50 text-indigo-950 border-indigo-300 hover:bg-indigo-100'
+                        : 'bg-indigo-50/40 text-indigo-900 border-indigo-200 hover:bg-indigo-50'
+                  }`}
+                >
+                  <Shirt className="h-4 w-4 shrink-0" />
+                  <span>Antrean Setrika</span>
+                  <Badge
+                    className={
+                      !showCompletedToday && activeTab === 'ironing_queue'
+                        ? 'bg-white text-indigo-700 font-black'
+                        : 'bg-indigo-200 text-indigo-950 font-black'
+                    }
+                  >
+                    {ironingQueueOrders.length}
+                  </Badge>
+                </button>
+              )}
+
+              {homePermissions.show_tab_ironing_progress && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCompletedToday(false);
+                    setActiveTab('ironing_progress');
+                  }}
+                  className={`min-h-[54px] rounded-xl border-2 px-3 py-2.5 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                    !showCompletedToday && activeTab === 'ironing_progress'
+                      ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
+                      : ironingProgressOrders.length > 0
+                        ? 'bg-purple-50 text-purple-900 border-purple-300 hover:bg-purple-100'
+                        : 'bg-purple-50/40 text-purple-900 border-purple-200 hover:bg-purple-50'
+                  }`}
+                >
+                  <Sparkles className="h-4 w-4 shrink-0" />
+                  <span>Sedang Disetrika</span>
+                  <Badge
+                    className={
+                      !showCompletedToday && activeTab === 'ironing_progress'
+                        ? 'bg-white text-purple-700 font-black'
+                        : 'bg-purple-200 text-purple-900 font-black'
+                    }
+                  >
+                    {ironingProgressOrders.length}
+                  </Badge>
+                </button>
+              )}
+
+              {homePermissions.show_tab_ready_rack && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCompletedToday(false);
+                    setActiveTab('ready_rack');
+                  }}
+                  className={`min-h-[54px] rounded-xl border-2 px-3 py-2.5 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                    !showCompletedToday && activeTab === 'ready_rack'
+                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
+                      : 'bg-emerald-50/50 text-emerald-900 border-emerald-200 hover:bg-emerald-50'
+                  }`}
+                >
+                  <PackageCheck className="h-4 w-4 shrink-0" />
+                  <span>Siap Diambil di Rak</span>
+                  <Badge
+                    className={
+                      !showCompletedToday && activeTab === 'ready_rack'
+                        ? 'bg-white text-emerald-700 font-black'
+                        : 'bg-emerald-100 text-emerald-800 font-black'
+                    }
+                  >
+                    {readyRackOrders.length}
+                  </Badge>
+                </button>
+              )}
+
+              {homePermissions.show_tab_hold && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCompletedToday(false);
+                    setActiveTab('attention');
+                  }}
+                  className={`min-h-[54px] rounded-xl border-2 px-3 py-2.5 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                    !showCompletedToday && activeTab === 'attention'
+                      ? 'bg-red-600 text-white border-red-700 shadow-sm'
+                      : attentionOrders.length > 0
+                        ? 'bg-red-50 text-red-800 border-red-300 hover:bg-red-100'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                  }`}
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>Tertahan / Perhatian</span>
+                  <Badge
+                    className={
+                      !showCompletedToday && activeTab === 'attention'
+                        ? 'bg-white text-red-700 font-black'
+                        : attentionOrders.length > 0
+                          ? 'bg-red-200 text-red-900 font-black'
+                          : 'bg-slate-200 text-slate-700 font-black'
+                    }
+                  >
+                    {attentionOrders.length}
+                  </Badge>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Order Cards List */}
           {displayedOrders.length === 0 ? (
@@ -739,10 +976,18 @@ export const KasirHomeView: React.FC = () => {
                 const last4 = getLast4Phone(order.customer_phone);
                 const pcs = getOrderFinalPcs(order);
                 const remaining = getRemainingBalance(order);
-                const meta = STATUS_META[order.execution_status] || {
-                  label: order.execution_status,
-                  colorClass: 'bg-slate-100 text-slate-800',
-                };
+                const meta = isSearching || showCompletedToday
+                  ? getUnifiedOrderStatusBadge(order)
+                  : STATUS_META[order.execution_status] || {
+                      label: order.execution_status,
+                      colorClass: 'bg-slate-100 text-slate-800',
+                    };
+                const estSession = computeEstimatedSessionWIB({
+                  orderDate: order.order_date || order.created_at,
+                  estimatedCompletion: order.estimated_completion,
+                  closeHour: currentStore?.store_close_hour,
+                  isInstantOrder: Boolean(order.is_instant_order),
+                });
                 const isOverdue =
                   order.estimated_completion &&
                   !['completed', 'cancelled', 'ready_for_pickup'].includes(order.execution_status) &&
@@ -765,7 +1010,7 @@ export const KasirHomeView: React.FC = () => {
                             {code}
                           </span>
                           <span className="text-lg font-extrabold text-slate-900">
-                            {order.customer_name} • {last4}
+                            {order.customer_name} (..{last4})
                           </span>
                           <Badge variant="outline" className={`text-xs font-bold ${meta.colorClass}`}>
                             {meta.label}
@@ -811,12 +1056,15 @@ export const KasirHomeView: React.FC = () => {
                           )}
                           <Badge variant={remaining > 0 ? 'destructive' : 'default'} className="text-xs font-bold">
                             {remaining > 0
-                              ? `Sisa ${formatRp(remaining)}`
+                              ? `BELUM LUNAS • Sisa ${formatRp(remaining)}`
                               : formatPaymentStatusLabel(order.payment_status)}
                           </Badge>
+                          <span className="text-xs text-slate-600 inline-flex items-center gap-1">
+                            Masuk: <b>{formatDateTimeWIB(order.order_date || order.created_at)}</b>
+                          </span>
                           <span className={`text-xs inline-flex items-center gap-1 ${isOverdue ? 'text-red-700 font-bold' : 'text-slate-600'}`}>
                             <Clock className="h-3.5 w-3.5" />
-                            Est: {formatDateTimeID(order.estimated_completion)}
+                            Est: <b>{estSession.display}</b>
                             {isOverdue && ' (OVERDUE!)'}
                           </span>
                         </div>
@@ -852,7 +1100,7 @@ export const KasirHomeView: React.FC = () => {
                           </span>
                           <span className="inline-flex items-center gap-1 text-slate-700 font-semibold">
                             <Phone className="h-3.5 w-3.5 text-slate-500" />
-                            WA: {order.customer_phone}
+                            WA: {formatPhoneForUser(order.customer_phone, actionPermissions.can_view_full_phone)}
                           </span>
                         </div>
                         {(order.wa_ironing_sent || order.ironing_wa_sent_at) && (
@@ -943,6 +1191,40 @@ export const KasirHomeView: React.FC = () => {
                           </>
                         )}
 
+                        {order.execution_status === 'dryer_done' && (
+                          <>
+                            {canIron && (
+                              <Button
+                                type="button"
+                                disabled={claimingOrderId === order.id}
+                                onClick={() => void handleClaimStartIroning(order)}
+                                className="h-12 px-4 text-sm font-extrabold bg-purple-600 hover:bg-purple-700 text-white rounded-xl"
+                              >
+                                <Play className="h-4 w-4 mr-1.5 fill-current" />
+                                {claimingOrderId === order.id ? 'Memproses...' : 'Mulai Setrika'}
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => setOutputOrder(order)}
+                              className="h-12 px-4 text-sm font-bold border-amber-300 text-amber-900 bg-amber-50/70 hover:bg-amber-100 rounded-xl"
+                            >
+                              <Printer className="h-4 w-4 mr-1.5" />
+                              Lihat / Cetak Label
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              onClick={() => handleSendOrderCreatedWA(order)}
+                              className="h-12 px-4 text-sm font-bold border-emerald-300 text-emerald-900 bg-emerald-50/70 hover:bg-emerald-100 rounded-xl"
+                            >
+                              <MessageCircle className="h-4 w-4 mr-1.5" />
+                              Kirim Nota WA
+                            </Button>
+                          </>
+                        )}
+
                         {order.execution_status === 'ironing' && (
                           <Button
                             type="button"
@@ -990,18 +1272,20 @@ export const KasirHomeView: React.FC = () => {
                         )}
                       </div>
 
-                      {/* Kasir NEVER has DELETE — only Ajukan Batal / Revisi */}
-                      {order.revision_request?.status !== 'pending' && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          onClick={() => setRevisionOrder(order)}
-                          className="h-12 px-3.5 text-xs sm:text-sm font-bold border-amber-300 text-amber-900 hover:bg-amber-50 rounded-xl"
-                        >
-                          <FileWarning className="h-4 w-4 mr-1.5" />
-                          Ajukan Batal / Revisi
-                        </Button>
-                      )}
+                      {/* Kasir NEVER has DELETE — only Ajukan Batal / Revisi (gated by can_request_refund) */}
+                      {actionPermissions.can_request_refund &&
+                        order.execution_status !== 'cancelled' &&
+                        order.revision_request?.status !== 'pending' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => setRevisionOrder(order)}
+                            className="h-12 px-3.5 text-xs sm:text-sm font-bold border-amber-300 text-amber-900 hover:bg-amber-50 rounded-xl"
+                          >
+                            <FileWarning className="h-4 w-4 mr-1.5" />
+                            Ajukan Batal / Revisi
+                          </Button>
+                        )}
                     </div>
                   </div>
                 );

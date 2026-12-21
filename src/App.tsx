@@ -33,6 +33,7 @@ import { EmployeesPage } from "./pages/EmployeesPage";
 import { WarehousePage } from "./pages/WarehousePage";
 import { IroningPerformancePage } from "./pages/IroningPerformancePage";
 import { SetrikaWorkspacePage } from "./pages/SetrikaWorkspacePage";
+import { AuditLogsPage } from "./pages/AuditLogsPage";
 
 // Mounted once for the app's lifetime: wires the unified offline-sync
 // trigger set (online event, focus/visibility, foreground poll) so queued
@@ -120,7 +121,7 @@ const App = () => (
                   path="/services" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute allowManager>
+                      <OwnerRoute allowManager allowServiceAvailabilityToggle>
                         <AppLayout>
                           <ServiceManagement />
                         </AppLayout>
@@ -205,6 +206,18 @@ const App = () => (
                       <OwnerRoute>
                         <AppLayout>
                           <EmployeesPage />
+                        </AppLayout>
+                      </OwnerRoute>
+                    </ProtectedRoute>
+                  } 
+                />
+                <Route 
+                  path="/audit-logs" 
+                  element={
+                    <ProtectedRoute>
+                      <OwnerRoute>
+                        <AppLayout>
+                          <AuditLogsPage />
                         </AppLayout>
                       </OwnerRoute>
                     </ProtectedRoute>

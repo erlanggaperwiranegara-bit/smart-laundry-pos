@@ -74,12 +74,15 @@ import {
   getOrderDisplayCode,
   getRemainingBalance,
   isAdminOrManagerRole,
+  isOwnerRole,
   ROLE_LABELS,
   type LaundryOrder88,
   type ManagerAuditLogEntry,
   type PaymentMethod88,
   type ProductionStatus,
 } from '@/types/laundryPro88';
+import { canCancelOrderByWindow } from '@/utils/homePermissions';
+import { logAuditEvent } from '@/services/auditLogService';
 
 const STATUS_TABS = [
   { id: 'all', label: 'Semua' },
@@ -99,7 +102,7 @@ export const OrderHistory = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { currentStore, userStores } = useStore();
-  const { user, appRole } = useAuth();
+  const { user, appRole, actionPermissions } = useAuth();
   const queryClient = useQueryClient();
 
   const initialTab = searchParams.get('status') || 'all';
@@ -408,6 +411,10 @@ export const OrderHistory = () => {
       proposedTotal?: number;
     }
   ) => {
+    if (!actionPermissions.can_request_refund) {
+      toast.error('Otoritas ditolak: akun Anda tidak memiliki izin mengajukan batal / revisi / refund.');
+      return;
+    }
     await updateOrderFields(order, {
       revision_request: {
         type: payload.type,
@@ -417,6 +424,19 @@ export const OrderHistory = () => {
         requested_by: user?.full_name || user?.email || 'Kasir',
         requested_at: new Date().toISOString(),
         status: 'pending',
+      },
+    });
+    void logAuditEvent({
+      storeId: order.store_id,
+      action: 'order_cancel_requested',
+      targetType: 'order',
+      targetId: order.id,
+      details: {
+        order_code: getOrderDisplayCode(order),
+        customer_name: order.customer_name,
+        request_type: payload.type,
+        reason: payload.reason,
+        proposed_total: payload.proposedTotal ?? null,
       },
     });
     toast.success(
@@ -533,6 +553,19 @@ export const OrderHistory = () => {
       ironing_staff_name: payload.staffName,
       ironing_started_at: order.ironing_started_at || new Date().toISOString(),
       manager_audit_logs: [auditEntry, ...existingLogs],
+    });
+    void logAuditEvent({
+      storeId: order.store_id,
+      action: 'ironing_reassigned',
+      targetType: 'order',
+      targetId: order.id,
+      details: {
+        order_code: getOrderDisplayCode(order),
+        customer_name: order.customer_name,
+        from_staff: prevName,
+        to_staff: payload.staffName,
+        reason: payload.reason,
+      },
     });
     toast.success(
       `Penyetrika ${getOrderDisplayCode(order)} dialihkan ke ${payload.staffName} & tercatat di Jejak Audit.`
@@ -1177,8 +1210,9 @@ export const OrderHistory = () => {
                         )}
                       </div>
 
-                      {/* Kasir: Ajukan Batal/Revisi | Manager & Owner: Batalkan Order Langsung */}
-                      {isApprover ? (
+                      {/* Direct Cancel vs Ajukan Batal/Revisi gated by actionPermissions */}
+                      {canCancelOrderByWindow(order.created_at, actionPermissions, isOwnerRole(appRole))
+                        .allowed ? (
                         <Button
                           size="sm"
                           variant="outline"
@@ -1189,7 +1223,8 @@ export const OrderHistory = () => {
                           Batalkan Order
                         </Button>
                       ) : (
-                        !hasPendingRevision && (
+                        !hasPendingRevision &&
+                        actionPermissions.can_request_refund && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -1207,7 +1242,8 @@ export const OrderHistory = () => {
                   {/* Completed Instant Order Cancellation (Refund Batal) */}
                   {order.is_instant_order && order.execution_status === 'completed' && (
                     <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t">
-                      {isApprover ? (
+                      {canCancelOrderByWindow(order.created_at, actionPermissions, isOwnerRole(appRole))
+                        .allowed ? (
                         <Button
                           size="sm"
                           variant="outline"
@@ -1218,7 +1254,8 @@ export const OrderHistory = () => {
                           Batalkan Transaksi (Refund)
                         </Button>
                       ) : (
-                        !hasPendingRevision && (
+                        !hasPendingRevision &&
+                        actionPermissions.can_request_refund && (
                           <Button
                             size="sm"
                             variant="outline"

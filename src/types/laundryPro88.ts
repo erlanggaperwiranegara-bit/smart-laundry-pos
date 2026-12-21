@@ -362,6 +362,7 @@ export interface LaundryOrder88 {
   cash_received?: number | null;
   change_amount?: number | null;
   total_qty_pcs?: number | null;
+  reprint_count?: number | null;
   payment_notes?: string | null;
   execution_notes?: string | null;
   perfume?: string | null;

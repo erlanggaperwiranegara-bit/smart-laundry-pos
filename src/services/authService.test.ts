@@ -91,6 +91,7 @@ describe('authService (Supabase Auth)', () => {
       can_iron: false,
       all_branches: false,
       home_permissions: null,
+      action_permissions: null,
       is_active: true,
     });
     expect(authService.isAuthenticated()).toBe(true);

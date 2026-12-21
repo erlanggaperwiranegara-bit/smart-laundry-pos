@@ -72,6 +72,7 @@ import { exportCustomersToExcel } from '@/utils/excelExport';
 import { ImportCustomersExcelModal } from '@/components/customers/ImportCustomersExcelModal';
 import { useAuth } from '@/contexts/AuthContext';
 import { getBranchCodeByStore, getBranchNameById, isOwnerRole } from '@/types/laundryPro88';
+import { formatPhoneForUser } from '@/utils/homePermissions';
 import { AddCustomerDialog } from '@/components/pos/AddCustomerDialog';
 import { EditCustomerDialog } from '@/components/pos/EditCustomerDialog';
 import { CustomerPointsCard } from '@/components/customers/CustomerPointsCard';
@@ -106,7 +107,7 @@ const ITEMS_PER_PAGE = 10;
 
 export const CustomersPage: React.FC = () => {
   const { currentStore, userStores, isOwner, switchStore } = useStore();
-  const { appRole } = useAuth();
+  const { appRole, actionPermissions } = useAuth();
   const isOwnerOnly = isOwnerRole(appRole);
   const { toast } = useToast();
   const [exportingExcel, setExportingExcel] = useState(false);
@@ -509,16 +510,18 @@ export const CustomersPage: React.FC = () => {
                   <Upload className="h-5 w-5" />
                 </Button>
               )}
-              <Button
-                size="icon"
-                variant="ghost"
-                className="h-9 w-9 text-emerald-700"
-                aria-label="Export Excel"
-                disabled={exportingExcel}
-                onClick={handleExportCustomersExcel}
-              >
-                <FileSpreadsheet className="h-5 w-5" />
-              </Button>
+              {actionPermissions.can_export_excel && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="h-9 w-9 text-emerald-700"
+                  aria-label="Export Excel"
+                  disabled={exportingExcel}
+                  onClick={handleExportCustomersExcel}
+                >
+                  <FileSpreadsheet className="h-5 w-5" />
+                </Button>
+              )}
               <AddCustomerDialog
                 trigger={
                   <Button size="icon" variant="ghost" className="h-9 w-9" aria-label="Add Customer">
@@ -561,16 +564,18 @@ export const CustomersPage: React.FC = () => {
                 Import Excel
               </Button>
             )}
-            <Button
-              type="button"
-              variant="outline"
-              disabled={exportingExcel}
-              onClick={handleExportCustomersExcel}
-              className="w-full sm:w-auto border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 font-bold"
-            >
-              <FileSpreadsheet className="h-4 w-4 mr-2" />
-              {exportingExcel ? 'Mengekspor...' : 'Export Excel (.xlsx)'}
-            </Button>
+            {actionPermissions.can_export_excel && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={exportingExcel}
+                onClick={handleExportCustomersExcel}
+                className="w-full sm:w-auto border-emerald-300 text-emerald-800 bg-emerald-50 hover:bg-emerald-100 font-bold"
+              >
+                <FileSpreadsheet className="h-4 w-4 mr-2" />
+                {exportingExcel ? 'Mengekspor...' : 'Export Excel (.xlsx)'}
+              </Button>
+            )}
             <AddCustomerDialog
               trigger={
                 <Button className="w-full sm:w-auto">
@@ -778,7 +783,9 @@ export const CustomersPage: React.FC = () => {
                         <div className="truncate font-medium">{customer.name}</div>
                         <div className="flex items-center gap-1 text-sm text-muted-foreground">
                           <Phone className="h-3 w-3 flex-shrink-0" />
-                          <span className="truncate">{customer.phone}</span>
+                          <span className="truncate">
+                            {formatPhoneForUser(customer.phone, actionPermissions.can_view_full_phone)}
+                          </span>
                         </div>
                       </div>
                       <CustomerPointsBadge customerPhone={customer.phone} />
@@ -809,7 +816,7 @@ export const CustomersPage: React.FC = () => {
                             <div className="font-medium">{customer.name}</div>
                             <div className="text-sm text-muted-foreground md:hidden flex items-center gap-1">
                               <Phone className="h-3 w-3" />
-                              {customer.phone}
+                              {formatPhoneForUser(customer.phone, actionPermissions.can_view_full_phone)}
                             </div>
                             {customer.email && (
                               <div className="text-sm text-muted-foreground hidden md:block">{customer.email}</div>
@@ -819,7 +826,9 @@ export const CustomersPage: React.FC = () => {
                         <TableCell className="hidden md:table-cell">
                           <div className="flex items-center space-x-2">
                             <Phone className="h-4 w-4 text-muted-foreground" />
-                            <span>{customer.phone}</span>
+                            <span>
+                              {formatPhoneForUser(customer.phone, actionPermissions.can_view_full_phone)}
+                            </span>
                           </div>
                           {customer.address && (
                             <div className="flex items-center space-x-2 text-sm text-muted-foreground mt-1">
