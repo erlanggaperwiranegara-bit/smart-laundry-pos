@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import type { WarehouseMasterItem } from '@/types/warehouse';
 import { formatQtyNumber, isMasterItemLowStock } from '@/utils/warehouseHelpers';
+import { formatRp } from '@/types/laundryPro88';
 
 interface WarehouseItemComboboxProps {
   items: WarehouseMasterItem[];
@@ -132,7 +133,8 @@ export const WarehouseItemCombobox: React.FC<WarehouseItemComboboxProps> = ({
                       <div className="min-w-0">
                         <p className="text-sm font-bold text-slate-900 truncate">{item.name}</p>
                         <p className="text-[11px] text-slate-500">
-                          Satuan: <b>{item.unit}</b> • Min: {formatQtyNumber(item.min_stock)}
+                          {item.category || 'Bahan Kimia'} • Satuan: <b>{item.unit}</b> • Acuan:{' '}
+                          <b>{formatRp(item.unit_price ?? 0)}</b>
                         </p>
                       </div>
                     </div>

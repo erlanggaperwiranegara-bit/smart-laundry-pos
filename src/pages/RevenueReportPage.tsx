@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Ban,
   Banknote,
   BarChart3,
   Building2,
@@ -12,7 +13,6 @@ import {
   Receipt,
   RefreshCw,
   Sparkles,
-  Trash2,
   TrendingDown,
   TrendingUp,
   Users,
@@ -68,6 +68,8 @@ import {
   type FinancialMonthlyBucket,
 } from '@/utils/excelExport';
 import { IroningProductivityReport } from '@/components/reports/IroningProductivityReport';
+import { UnifiedExpensesTab } from '@/components/reports/UnifiedExpensesTab';
+import { IncomeStatementTab } from '@/components/reports/IncomeStatementTab';
 import {
   EXPENSE_CATEGORY_LABELS,
   EXPENSE_FUNDING_LABELS,
@@ -187,7 +189,12 @@ export const RevenueReportPage: React.FC = () => {
   const isOwner = isOwnerRole(appRole);
   const canCorrectExpense = isOwner;
 
-  const [activeReportTab, setActiveReportTab] = useState<'financial' | 'ironing'>('financial');
+  const [activeReportTab, setActiveReportTab] = useState<
+    'financial' | 'unified_expenses' | 'pnl' | 'ironing'
+  >('financial');
+  const [voidExpenseTarget, setVoidExpenseTarget] = useState<ExpenseRecord88 | null>(null);
+  const [voidExpenseReason, setVoidExpenseReason] = useState('');
+  const [savingVoidExpense, setSavingVoidExpense] = useState(false);
   const [selectedBranch, setSelectedBranch] = useState<string>('ALL');
   const [periodPreset, setPeriodPreset] = useState<PeriodPreset>('1y');
   const [customStart, setCustomStart] = useState<string>(() => {
@@ -576,24 +583,32 @@ export const RevenueReportPage: React.FC = () => {
     }
   };
 
-  const handleDeleteExpense = async (exp: ExpenseRecord88) => {
-    if (!isOwner) return;
-    if (!confirm(`Hapus catatan pengeluaran "${exp.description}" (${formatRp(exp.amount)})?`)) {
+  const handleVoidExpense = async () => {
+    if (!isOwner || !voidExpenseTarget) return;
+    if (voidExpenseReason.trim().length < 3) {
+      toast.error('Alasan Void wajib diisi minimal 3 karakter.');
       return;
     }
+    setSavingVoidExpense(true);
     try {
-      const { error } = await (supabase as any)
-        .from('expenses')
-        .delete()
-        .eq('id', exp.id)
-        .eq('store_id', exp.store_id);
+      const { error } = await (supabase as any).rpc('expense_void_transaction', {
+        p_expense_id: voidExpenseTarget.id,
+        p_reason: voidExpenseReason.trim(),
+      });
       if (error) throw error;
-      toast.success('Catatan pengeluaran dihapus.');
+      toast.success('Catatan pengeluaran ditandai VOIDED & tercatat di Audit Log Gudang.');
+      setVoidExpenseTarget(null);
+      setVoidExpenseReason('');
       queryClient.invalidateQueries({ queryKey: ['financial-report'] });
+      queryClient.invalidateQueries({ queryKey: ['unified-expenses'] });
+      queryClient.invalidateQueries({ queryKey: ['pnl-data'] });
+      queryClient.invalidateQueries({ queryKey: ['shift-cash-expenses'] });
       void refetchMonthly();
       void refetchExpenses();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal menghapus pengeluaran');
+      toast.error(err instanceof Error ? err.message : 'Gagal Void pengeluaran');
+    } finally {
+      setSavingVoidExpense(false);
     }
   };
 
@@ -646,8 +661,8 @@ export const RevenueReportPage: React.FC = () => {
         )}
       </div>
 
-      {/* Top-Level Report Tabs: Keuangan & Kasbon | Rekap Kinerja Setrika */}
-      <div className="grid grid-cols-2 sm:inline-flex gap-2 rounded-2xl bg-slate-200/70 p-1.5">
+      {/* Top-Level Report Tabs: Keuangan & Kasbon | Pengeluaran Terpadu | Laba Rugi | Rekap Kinerja Setrika */}
+      <div className="flex flex-wrap gap-1.5 rounded-2xl bg-slate-200/70 p-1.5">
         <button
           type="button"
           onClick={() => setActiveReportTab('financial')}
@@ -658,8 +673,36 @@ export const RevenueReportPage: React.FC = () => {
           }`}
         >
           <BarChart3 className="h-4 w-4" />
-          <span>Keuangan & Kasbon</span>
+          <span>Keuangan &amp; Kasbon</span>
         </button>
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => setActiveReportTab('unified_expenses')}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+              activeReportTab === 'unified_expenses'
+                ? 'bg-white text-rose-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Receipt className="h-4 w-4" />
+            <span>Pengeluaran Terpadu</span>
+          </button>
+        )}
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => setActiveReportTab('pnl')}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+              activeReportTab === 'pnl'
+                ? 'bg-white text-emerald-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <TrendingUp className="h-4 w-4" />
+            <span>Laba Rugi</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveReportTab('ironing')}
@@ -676,6 +719,10 @@ export const RevenueReportPage: React.FC = () => {
 
       {activeReportTab === 'ironing' ? (
         <IroningProductivityReport mode="owner" />
+      ) : activeReportTab === 'unified_expenses' && isOwner ? (
+        <UnifiedExpensesTab />
+      ) : activeReportTab === 'pnl' && isOwner ? (
+        <IncomeStatementTab />
       ) : (
         <>
       {/* Filters Card: Branch & Time Range */}
@@ -1189,15 +1236,20 @@ export const RevenueReportPage: React.FC = () => {
                               >
                                 <Edit2 className="h-4 w-4" />
                               </Button>
-                              {isOwner && (
+                              {isOwner && (exp as unknown as { status?: string }).status !== 'VOIDED' && (
                                 <Button
                                   type="button"
                                   variant="ghost"
                                   size="sm"
-                                  onClick={() => void handleDeleteExpense(exp)}
-                                  className="h-9 px-2.5 text-rose-700 hover:bg-rose-50"
+                                  onClick={() => {
+                                    setVoidExpenseTarget(exp);
+                                    setVoidExpenseReason('');
+                                  }}
+                                  className="h-9 px-2.5 text-rose-700 hover:bg-rose-50 text-xs font-bold"
+                                  title="Void Pengeluaran (Tanpa Hapus Permanen)"
                                 >
-                                  <Trash2 className="h-4 w-4" />
+                                  <Ban className="h-4 w-4 mr-1" />
+                                  Void
                                 </Button>
                               )}
                             </div>
@@ -1212,6 +1264,46 @@ export const RevenueReportPage: React.FC = () => {
           )}
         </CardContent>
       </Card>
+
+      {/* Void Expense Modal (Replaces Hard Delete) */}
+      <Dialog open={!!voidExpenseTarget} onOpenChange={(v) => !v && setVoidExpenseTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-rose-700">
+              <Ban className="h-5 w-5" />
+              Void Catatan Pengeluaran
+            </DialogTitle>
+            <DialogDescription>
+              {voidExpenseTarget
+                ? `${getExpenseCategoryDisplay(voidExpenseTarget)} • ${formatRp(voidExpenseTarget.amount)} (tidak dihapus permanen, dicatat di Audit Log Gudang)`
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-1">
+            <Label className="text-xs font-bold">Alasan Void (Wajib) *</Label>
+            <Textarea
+              rows={3}
+              value={voidExpenseReason}
+              onChange={(e) => setVoidExpenseReason(e.target.value)}
+              placeholder="Contoh: Salah input nominal / transaksi dobel..."
+            />
+          </div>
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setVoidExpenseTarget(null)}>
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={savingVoidExpense || voidExpenseReason.trim().length < 3}
+              onClick={() => void handleVoidExpense()}
+              className="font-bold"
+            >
+              {savingVoidExpense ? 'Memproses...' : 'Konfirmasi Void'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Kasbon Detail Dates Modal */}
       <Dialog

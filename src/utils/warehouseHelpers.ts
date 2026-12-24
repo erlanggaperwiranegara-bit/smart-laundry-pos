@@ -1,10 +1,9 @@
-import ExcelJS from 'exceljs';
 import type {
   WarehouseImportPreviewRow,
   WarehouseMasterItem,
   WarehouseTransactionRow,
 } from '@/types/warehouse';
-import { WAREHOUSE_EDIT_WINDOW_DAYS } from '@/types/warehouse';
+import { WAREHOUSE_EDIT_WINDOW_DAYS, WAREHOUSE_ITEM_CATEGORIES } from '@/types/warehouse';
 
 const ID_MONTHS_SHORT = [
   'Jan',
@@ -165,14 +164,26 @@ function parseOptionalNonNegativeNumber(raw: unknown, defaultVal = 0): number {
   return Number.isFinite(num) ? num : Number.NaN;
 }
 
+function resolveWarehouseItemCategory(raw?: unknown): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return 'Bahan Kimia';
+  const match = WAREHOUSE_ITEM_CATEGORIES.find(
+    (c) => c.toLowerCase() === clean.toLowerCase()
+  );
+  return match || clean;
+}
+
 /**
  * Validates raw rows (from Excel, CSV, or Copy-Paste) into a preview list with duplicate & error flags.
+ * Supports optional category (default "Bahan Kimia") and unitPrice (default 0).
  */
 export function buildMasterItemImportPreview(
   rawRows: Array<{
     rowNumber: number;
     name: string;
+    category?: string;
     unit: string;
+    unitPriceRaw?: unknown;
     minStockRaw?: unknown;
     initialStockRaw?: unknown;
   }>,
@@ -191,13 +202,16 @@ export function buildMasterItemImportPreview(
       .trim()
       .replace(/\s+/g, ' ');
     const normName = normalizeWarehouseItemName(cleanName);
+    const cleanCategory = resolveWarehouseItemCategory(row.category);
     const cleanUnit = String(row.unit || '').trim();
+    const unitPrice = parseOptionalNonNegativeNumber(row.unitPriceRaw, 0);
     const minStock = parseOptionalNonNegativeNumber(row.minStockRaw, 0);
     const initialStock = parseOptionalNonNegativeNumber(row.initialStockRaw, 0);
 
     const errors: string[] = [];
     if (!cleanName) errors.push('Nama barang kosong');
     if (!cleanUnit) errors.push('Satuan kosong');
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) errors.push('Harga acuan harus angka >= 0');
     if (!Number.isFinite(minStock) || minStock < 0) errors.push('Stok minimal harus angka >= 0');
     if (!Number.isFinite(initialStock) || initialStock < 0) errors.push('Stok awal harus angka >= 0');
 
@@ -206,7 +220,9 @@ export function buildMasterItemImportPreview(
         rowNumber: row.rowNumber,
         name: cleanName,
         nameNormalized: normName,
+        category: cleanCategory,
         unit: cleanUnit,
+        unitPrice: Number.isFinite(unitPrice) ? unitPrice : 0,
         minStock: Number.isFinite(minStock) ? minStock : 0,
         initialStock: Number.isFinite(initialStock) ? initialStock : 0,
         status: 'invalid',
@@ -220,7 +236,9 @@ export function buildMasterItemImportPreview(
         rowNumber: row.rowNumber,
         name: cleanName,
         nameNormalized: normName,
+        category: cleanCategory,
         unit: cleanUnit,
+        unitPrice,
         minStock,
         initialStock,
         status: 'duplicate_file',
@@ -236,7 +254,9 @@ export function buildMasterItemImportPreview(
         rowNumber: row.rowNumber,
         name: cleanName,
         nameNormalized: normName,
+        category: cleanCategory,
         unit: cleanUnit,
+        unitPrice,
         minStock,
         initialStock,
         status: 'duplicate_db',
@@ -250,7 +270,9 @@ export function buildMasterItemImportPreview(
       rowNumber: row.rowNumber,
       name: cleanName,
       nameNormalized: normName,
+      category: cleanCategory,
       unit: cleanUnit,
+      unitPrice,
       minStock,
       initialStock,
       status: 'valid_new',
@@ -262,7 +284,9 @@ export function buildMasterItemImportPreview(
 
 /**
  * Parses pasted text lines from Excel (tab-separated) or WA/CSV (comma/semicolon/pipe-separated).
- * Format per line: Nama Barang | Satuan | Stok Minimal (opsional) | Stok Awal (opsional)
+ * Supports BOTH:
+ * - 6 columns: Nama Barang | Kategori | Satuan | Harga Acuan | Stok Minimal | Stok Awal
+ * - 4 columns: Nama Barang | Satuan | Stok Minimal | Stok Awal
  */
 export function parsePastedMasterItemsText(
   rawText: string,
@@ -275,15 +299,7 @@ export function parsePastedMasterItemsText(
 
   if (lines.length === 0) return [];
 
-  const rawRows: Array<{
-    rowNumber: number;
-    name: string;
-    unit: string;
-    minStockRaw?: unknown;
-    initialStockRaw?: unknown;
-  }> = [];
-
-  lines.forEach((line, idx) => {
+  const splitCols = (line: string) => {
     const delimiter = line.includes('\t')
       ? '\t'
       : line.includes(';')
@@ -291,24 +307,47 @@ export function parsePastedMasterItemsText(
         : line.includes('|')
           ? '|'
           : ',';
-    const cols = line.split(delimiter).map((c) => c.trim().replace(/^"|"$/g, ''));
+    return line.split(delimiter).map((c) => c.trim().replace(/^"|"$/g, ''));
+  };
 
-    // Skip header row automatically if pasted from spreadsheet
-    if (
-      idx === 0 &&
-      /^nama\s*barang$/i.test(cols[0] || '') &&
-      /^satuan$/i.test(cols[1] || '')
-    ) {
-      return;
+  const firstCols = splitCols(lines[0]);
+  const hasHeader = /^nama\s*barang$/i.test(firstCols[0] || '');
+  const isSixColFormat = hasHeader
+    ? /kategori/i.test(firstCols[1] || '')
+    : lines.some((l) => splitCols(l).length >= 5);
+
+  const rawRows: Array<{
+    rowNumber: number;
+    name: string;
+    category?: string;
+    unit: string;
+    unitPriceRaw?: unknown;
+    minStockRaw?: unknown;
+    initialStockRaw?: unknown;
+  }> = [];
+
+  lines.forEach((line, idx) => {
+    if (idx === 0 && hasHeader) return;
+    const cols = splitCols(line);
+    if (isSixColFormat) {
+      rawRows.push({
+        rowNumber: idx + 1,
+        name: cols[0] || '',
+        category: cols[1] || '',
+        unit: cols[2] || '',
+        unitPriceRaw: cols[3] ?? '',
+        minStockRaw: cols[4] ?? '',
+        initialStockRaw: cols[5] ?? '',
+      });
+    } else {
+      rawRows.push({
+        rowNumber: idx + 1,
+        name: cols[0] || '',
+        unit: cols[1] || '',
+        minStockRaw: cols[2] ?? '',
+        initialStockRaw: cols[3] ?? '',
+      });
     }
-
-    rawRows.push({
-      rowNumber: idx + 1,
-      name: cols[0] || '',
-      unit: cols[1] || '',
-      minStockRaw: cols[2] ?? '',
-      initialStockRaw: cols[3] ?? '',
-    });
   });
 
   return buildMasterItemImportPreview(rawRows, existingItems);
@@ -327,6 +366,7 @@ export async function parseMasterItemsFile(
     return parsePastedMasterItemsText(text, existingItems);
   }
 
+  const ExcelJS = (await import('exceljs')).default;
   const buffer = await file.arrayBuffer();
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(buffer);
@@ -336,15 +376,19 @@ export async function parseMasterItemsFile(
   const rawRows: Array<{
     rowNumber: number;
     name: string;
+    category?: string;
     unit: string;
+    unitPriceRaw?: unknown;
     minStockRaw?: unknown;
     initialStockRaw?: unknown;
   }> = [];
 
   let colName = 1;
-  let colUnit = 2;
-  let colMin = 3;
-  let colInit = 4;
+  let colCategory: number | null = 2;
+  let colUnit = 3;
+  let colPrice: number | null = 4;
+  let colMin = 5;
+  let colInit = 6;
   let startRow = 1;
 
   // Detect header row
@@ -352,10 +396,14 @@ export async function parseMasterItemsFile(
   const h1 = String(headerRow.getCell(1).text || headerRow.getCell(1).value || '').trim().toLowerCase();
   if (h1.includes('nama')) {
     startRow = 2;
+    colCategory = null;
+    colPrice = null;
     headerRow.eachCell((cell, colIdx) => {
       const label = String(cell.text || cell.value || '').trim().toLowerCase();
       if (label.includes('nama')) colName = colIdx;
+      else if (label.includes('kategori')) colCategory = colIdx;
       else if (label.includes('satuan') || label.includes('unit')) colUnit = colIdx;
+      else if (label.includes('harga') || label.includes('price')) colPrice = colIdx;
       else if (label.includes('minimal') || label.includes('min')) colMin = colIdx;
       else if (label.includes('awal') || label.includes('stok')) colInit = colIdx;
     });
@@ -363,7 +411,8 @@ export async function parseMasterItemsFile(
 
   for (let r = startRow; r <= sheet.rowCount; r++) {
     const row = sheet.getRow(r);
-    const getCellStr = (col: number) => {
+    const getCellStr = (col: number | null) => {
+      if (!col) return '';
       const val = row.getCell(col).value;
       if (val === null || val === undefined) return '';
       if (typeof val === 'object' && 'text' in (val as any)) return String((val as any).text || '');
@@ -372,7 +421,9 @@ export async function parseMasterItemsFile(
     };
 
     const name = getCellStr(colName).trim();
+    const category = getCellStr(colCategory).trim();
     const unit = getCellStr(colUnit).trim();
+    const unitPriceRaw = getCellStr(colPrice).trim();
     const minStockRaw = getCellStr(colMin).trim();
     const initialStockRaw = getCellStr(colInit).trim();
 
@@ -380,7 +431,9 @@ export async function parseMasterItemsFile(
     rawRows.push({
       rowNumber: r,
       name,
+      category,
       unit,
+      unitPriceRaw,
       minStockRaw,
       initialStockRaw,
     });
@@ -390,21 +443,21 @@ export async function parseMasterItemsFile(
 }
 
 /**
- * Generates and downloads the Master Barang template as .xlsx or .csv.
+ * Generates and downloads the 6-column Master Barang template as .xlsx or .csv.
  */
 export async function downloadMasterItemsTemplate(format: 'xlsx' | 'csv' = 'xlsx'): Promise<void> {
   const sampleRows = [
-    ['Deterjen Cair Konsentrat', 'Jerigen 5L', 5, 20],
-    ['Parfum Sakura Blossom', 'Botol 1L', 4, 10],
-    ['Plastik Laundry 50', 'Pack', 10, 0],
-    ['Lakban Bening', 'Roll', 6, 12],
+    ['Deterjen Cair Konsentrat', 'Bahan Kimia', 'Jerigen 5L', 85000, 5, 20],
+    ['Parfum Sakura Blossom', 'Bahan Kimia', 'Botol 1L', 45000, 4, 10],
+    ['Plastik Laundry 50', 'Kemasan', 'Pack', 25000, 10, 0],
+    ['Lakban Bening', 'ATK & Admin', 'Roll', 12000, 6, 12],
   ];
 
   if (format === 'csv') {
-    const header = 'Nama Barang,Satuan,Stok Minimal,Stok Awal';
+    const header = 'Nama Barang,Kategori,Satuan,Harga Acuan,Stok Minimal,Stok Awal';
     const lines = [
       header,
-      ...sampleRows.map((r) => `${r[0]},${r[1]},${r[2]},${r[3]}`),
+      ...sampleRows.map((r) => `${r[0]},${r[1]},${r[2]},${r[3]},${r[4]},${r[5]}`),
     ].join('\n');
     const blob = new Blob(['\uFEFF' + lines], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -416,17 +469,27 @@ export async function downloadMasterItemsTemplate(format: 'xlsx' | 'csv' = 'xlsx
     return;
   }
 
+  const ExcelJS = (await import('exceljs')).default;
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Master_Barang');
   ws.columns = [
-    { header: 'Nama Barang', key: 'name', width: 32 },
-    { header: 'Satuan', key: 'unit', width: 16 },
-    { header: 'Stok Minimal', key: 'min_stock', width: 15 },
-    { header: 'Stok Awal', key: 'initial_stock', width: 14 },
+    { header: 'Nama Barang', key: 'name', width: 30 },
+    { header: 'Kategori', key: 'category', width: 16 },
+    { header: 'Satuan', key: 'unit', width: 14 },
+    { header: 'Harga Acuan', key: 'unit_price', width: 15 },
+    { header: 'Stok Minimal', key: 'min_stock', width: 14 },
+    { header: 'Stok Awal', key: 'initial_stock', width: 13 },
   ];
   ws.getRow(1).font = { bold: true };
   sampleRows.forEach((r) => {
-    ws.addRow({ name: r[0], unit: r[1], min_stock: r[2], initial_stock: r[3] });
+    ws.addRow({
+      name: r[0],
+      category: r[1],
+      unit: r[2],
+      unit_price: r[3],
+      min_stock: r[4],
+      initial_stock: r[5],
+    });
   });
 
   const buffer = await wb.xlsx.writeBuffer();

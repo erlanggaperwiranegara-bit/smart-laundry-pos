@@ -52,6 +52,7 @@ import {
   BRANCH_DEFINITIONS,
   buildWarehouseRecapWAMessage,
   buildWhatsAppUrl,
+  formatRp,
   getBranchCodeByStore,
   getBranchShortNameById,
   isOwnerRole,
@@ -875,12 +876,16 @@ export const WarehousePage: React.FC = () => {
                   </div>
 
                   <div className="md:col-span-2 space-y-1">
-                    <Label className="text-xs font-bold">Satuan (Auto)</Label>
+                    <Label className="text-xs font-bold">Satuan &amp; Acuan (Auto)</Label>
                     <Input
-                      value={selectedInItem?.unit || ''}
+                      value={
+                        selectedInItem
+                          ? `${selectedInItem.unit} • ${formatRp(selectedInItem.unit_price ?? 0)}`
+                          : ''
+                      }
                       readOnly
                       placeholder="Otomatis"
-                      className="h-11 bg-slate-100 font-semibold text-slate-700 cursor-not-allowed"
+                      className="h-11 bg-slate-100 font-semibold text-xs text-slate-700 cursor-not-allowed"
                     />
                   </div>
 
@@ -1112,18 +1117,29 @@ export const WarehousePage: React.FC = () => {
                     />
                   </div>
 
-                  <div className="md:col-span-2 space-y-1">
-                    <Label className="text-xs font-bold">Satuan (Auto)</Label>
+                  <div className="md:col-span-3 space-y-1">
+                    <Label className="text-xs font-bold">Satuan &amp; Harga Acuan (Auto)</Label>
                     <Input
-                      value={selectedOutItem?.unit || ''}
+                      value={
+                        selectedOutItem
+                          ? `${selectedOutItem.unit} • ${formatRp(selectedOutItem.unit_price ?? 0)}`
+                          : ''
+                      }
                       readOnly
                       placeholder="Otomatis"
-                      className="h-11 bg-slate-100 font-semibold text-slate-700 cursor-not-allowed"
+                      className="h-11 bg-slate-100 font-semibold text-xs text-slate-700 cursor-not-allowed"
                     />
                   </div>
 
                   <div className="md:col-span-2 space-y-1">
-                    <Label className="text-xs font-bold">Qty Kirim *</Label>
+                    <Label className="text-xs font-bold">
+                      Qty Kirim *
+                      {selectedOutItem && outQtyNum > 0 && (selectedOutItem.unit_price ?? 0) > 0 && (
+                        <span className="ml-1 text-[10px] text-blue-700">
+                          ({formatRp(outQtyNum * (selectedOutItem.unit_price ?? 0))})
+                        </span>
+                      )}
+                    </Label>
                     <Input
                       type="number"
                       min={0.5}
@@ -1148,7 +1164,7 @@ export const WarehousePage: React.FC = () => {
                     />
                   </div>
 
-                  <div className="md:col-span-5 space-y-1">
+                  <div className="md:col-span-4 space-y-1">
                     <Label className="text-xs font-bold">Catatan Pengiriman (Opsional)</Label>
                     <Textarea
                       ref={outNotesRef}
@@ -1224,6 +1240,7 @@ export const WarehousePage: React.FC = () => {
                         <TableHead className="font-bold">Nama Barang</TableHead>
                         <TableHead className="font-bold">Satuan</TableHead>
                         <TableHead className="font-bold text-center">Qty</TableHead>
+                        <TableHead className="font-bold text-right">Nilai (Snapshot)</TableHead>
                         <TableHead className="font-bold">Status</TableHead>
                         <TableHead className="font-bold">Penerima &amp; Catatan</TableHead>
                         <TableHead className="font-bold text-right">Aksi</TableHead>
@@ -1268,6 +1285,14 @@ export const WarehousePage: React.FC = () => {
                               >
                                 -{formatQtyNumber(row.quantity)}
                               </Badge>
+                            </TableCell>
+                            <TableCell className="text-right text-xs whitespace-nowrap">
+                              <p className={`font-extrabold ${isVoided ? 'line-through text-slate-400' : 'text-slate-900'}`}>
+                                {formatRp(Number(row.quantity || 0) * Number(row.unit_price_snapshot ?? 0))}
+                              </p>
+                              <p className="text-[10px] text-slate-500">
+                                @{formatRp(row.unit_price_snapshot ?? 0)}
+                              </p>
                             </TableCell>
                             <TableCell className="whitespace-nowrap">
                               <Badge className={`border text-[11px] font-bold ${statusMeta.colorClass}`}>

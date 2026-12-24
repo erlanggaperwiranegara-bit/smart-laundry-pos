@@ -37,7 +37,19 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import type { WarehouseImportPreviewRow, WarehouseMasterItem } from '@/types/warehouse';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
+  WAREHOUSE_ITEM_CATEGORIES,
+  type WarehouseImportPreviewRow,
+  type WarehouseMasterItem,
+} from '@/types/warehouse';
+import { formatRp } from '@/types/laundryPro88';
 import {
   downloadMasterItemsTemplate,
   formatQtyNumber,
@@ -77,7 +89,9 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
   };
 
   const [newName, setNewName] = useState('');
+  const [newCategory, setNewCategory] = useState<string>('Bahan Kimia');
   const [newUnit, setNewUnit] = useState('');
+  const [newUnitPrice, setNewUnitPrice] = useState('0');
   const [newMinStock, setNewMinStock] = useState('0');
   const [newInitialStock, setNewInitialStock] = useState('0');
   const [savingAdd, setSavingAdd] = useState(false);
@@ -85,7 +99,9 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
   // Edit item modal state
   const [editTarget, setEditTarget] = useState<WarehouseMasterItem | null>(null);
   const [editName, setEditName] = useState('');
+  const [editCategory, setEditCategory] = useState<string>('Bahan Kimia');
   const [editUnit, setEditUnit] = useState('');
+  const [editUnitPrice, setEditUnitPrice] = useState('0');
   const [editMinStock, setEditMinStock] = useState('0');
   const [editIsActive, setEditIsActive] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -106,18 +122,24 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
       if (!q) return true;
       return (
         item.name.toLowerCase().includes(q) ||
-        item.unit.toLowerCase().includes(q)
+        item.unit.toLowerCase().includes(q) ||
+        (item.category || '').toLowerCase().includes(q)
       );
     });
   }, [items, search, showInactive]);
 
   const handleCreateItem = async (e: React.FormEvent) => {
     e.preventDefault();
+    const unitPrice = Number(newUnitPrice === '' ? 0 : newUnitPrice);
     const minStock = Number(newMinStock === '' ? 0 : newMinStock);
     const initialStock = Number(newInitialStock === '' ? 0 : newInitialStock);
 
     if (!newName.trim() || !newUnit.trim()) {
       toast.error('Nama barang dan satuan wajib diisi.');
+      return;
+    }
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      toast.error('Harga acuan harus angka >= 0.');
       return;
     }
     if (!Number.isFinite(minStock) || minStock < 0) {
@@ -131,9 +153,11 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
 
     setSavingAdd(true);
     try {
-      const { error } = await (supabase as any).rpc('warehouse_create_master_item', {
+      const { error } = await (supabase as any).rpc('warehouse_create_master_item_v2', {
         p_name: newName.trim(),
         p_unit: newUnit.trim(),
+        p_category: newCategory,
+        p_unit_price: unitPrice,
         p_min_stock: minStock,
         p_initial_stock: initialStock,
       });
@@ -145,7 +169,9 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
           : `Barang "${newName.trim()}" berhasil ditambahkan ke Master Barang.`
       );
       setNewName('');
+      setNewCategory('Bahan Kimia');
       setNewUnit('');
+      setNewUnitPrice('0');
       setNewMinStock('0');
       setNewInitialStock('0');
       setAddOpen(false);
@@ -160,7 +186,9 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
   const openEditModal = (item: WarehouseMasterItem) => {
     setEditTarget(item);
     setEditName(item.name);
+    setEditCategory(item.category || 'Bahan Kimia');
     setEditUnit(item.unit === '-' ? '' : item.unit);
+    setEditUnitPrice(String(item.unit_price ?? 0));
     setEditMinStock(String(item.min_stock ?? 0));
     setEditIsActive(item.is_active);
   };
@@ -168,9 +196,14 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTarget) return;
+    const unitPrice = Number(editUnitPrice === '' ? 0 : editUnitPrice);
     const minStock = Number(editMinStock === '' ? 0 : editMinStock);
     if (!editName.trim() || !editUnit.trim()) {
       toast.error('Nama barang dan satuan wajib diisi.');
+      return;
+    }
+    if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+      toast.error('Harga acuan harus angka >= 0.');
       return;
     }
     if (!Number.isFinite(minStock) || minStock < 0) {
@@ -180,16 +213,18 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
 
     setSavingEdit(true);
     try {
-      const { error } = await (supabase as any).rpc('warehouse_update_master_item', {
+      const { error } = await (supabase as any).rpc('warehouse_update_master_item_v2', {
         p_item_id: editTarget.id,
         p_name: editName.trim(),
         p_unit: editUnit.trim(),
+        p_category: editCategory,
+        p_unit_price: unitPrice,
         p_min_stock: minStock,
         p_is_active: editIsActive,
       });
       if (error) throw error;
 
-      toast.success(`Master barang "${editName.trim()}" berhasil diperbarui.`);
+      toast.success(`Master barang "${editName.trim()}" berhasil diperbarui (histori lama tetap aman).`);
       setEditTarget(null);
       onChanged();
     } catch (err) {
@@ -251,7 +286,9 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
     try {
       const payload = rowsReadyToSubmit.map((r) => ({
         name: r.name,
+        category: r.category,
         unit: r.unit,
+        unit_price: r.unitPrice,
         min_stock: r.minStock,
         initial_stock: r.initialStock,
       }));
@@ -367,7 +404,9 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
                 <TableHeader>
                   <TableRow className="bg-slate-50">
                     <TableHead className="font-bold">Nama Barang</TableHead>
+                    <TableHead className="font-bold">Kategori</TableHead>
                     <TableHead className="font-bold">Satuan</TableHead>
+                    <TableHead className="font-bold text-right">Harga Acuan</TableHead>
                     <TableHead className="font-bold text-center">Stok Minimal</TableHead>
                     <TableHead className="font-bold text-center">Stok Berjalan</TableHead>
                     <TableHead className="font-bold text-center">Status</TableHead>
@@ -393,8 +432,16 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
                             )}
                           </div>
                         </TableCell>
+                        <TableCell className="text-xs">
+                          <Badge variant="outline" className="bg-slate-50 text-slate-700 font-semibold text-[11px]">
+                            {item.category || 'Bahan Kimia'}
+                          </Badge>
+                        </TableCell>
                         <TableCell className="text-xs font-semibold text-slate-700">
                           {item.unit}
+                        </TableCell>
+                        <TableCell className="text-right text-xs font-extrabold text-slate-900 whitespace-nowrap">
+                          {formatRp(item.unit_price ?? 0)}
                         </TableCell>
                         <TableCell className="text-center text-xs font-bold text-slate-700">
                           {formatQtyNumber(item.min_stock)}
@@ -476,6 +523,36 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
               />
             </div>
 
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Kategori *</Label>
+                <Select value={newCategory} onValueChange={setNewCategory}>
+                  <SelectTrigger className="h-11 bg-white">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {WAREHOUSE_ITEM_CATEGORIES.map((c) => (
+                      <SelectItem key={c} value={c}>
+                        {c}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Harga Acuan (Rp)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="500"
+                  value={newUnitPrice}
+                  onChange={(e) => setNewUnitPrice(e.target.value)}
+                  placeholder="0"
+                  className="h-11 font-bold"
+                />
+              </div>
+            </div>
+
             <div className="space-y-1.5">
               <Label className="text-xs font-bold">Satuan Baku *</Label>
               <Input
@@ -554,7 +631,7 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
           <DialogHeader>
             <DialogTitle>Edit Master Barang</DialogTitle>
             <DialogDescription>
-              Mengubah nama, satuan, atau batas minimal <b>tidak mengubah stok berjalan</b>. Untuk ubah stok, gunakan tab Penyesuaian Stok.
+              Perubahan <b>Harga Acuan</b> hanya berlaku untuk transaksi baru (histori nilai keluar bulan sebelumnya tetap memakai snapshot lama). Stok berjalan tidak berubah di sini.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveEdit} className="space-y-3.5 py-1">
@@ -566,6 +643,34 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
                 className="h-11 font-semibold"
                 required
               />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Kategori *</Label>
+                <Select value={editCategory} onValueChange={setEditCategory}>
+                  <SelectTrigger className="h-11 bg-white">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {WAREHOUSE_ITEM_CATEGORIES.map((c) => (
+                      <SelectItem key={c} value={c}>
+                        {c}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs font-bold">Harga Acuan (Rp)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="500"
+                  value={editUnitPrice}
+                  onChange={(e) => setEditUnitPrice(e.target.value)}
+                  className="h-11 font-bold"
+                />
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
@@ -674,7 +779,7 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
                 />
                 <div className="rounded-xl border-2 border-dashed border-blue-300 bg-blue-50/40 p-6 text-center space-y-2">
                   <p className="text-xs font-semibold text-slate-700">
-                    Kolom: <b>Nama Barang</b> (wajib), <b>Satuan</b> (wajib), <b>Stok Minimal</b> (opsional), <b>Stok Awal</b> (opsional)
+                    Kolom: <b>Nama Barang</b> (wajib), <b>Kategori</b> (opsional), <b>Satuan</b> (wajib), <b>Harga Acuan</b> (opsional), <b>Stok Minimal</b> (opsional), <b>Stok Awal</b> (opsional)
                   </p>
                   <Button
                     type="button"
@@ -746,7 +851,9 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
                       <TableRow className="bg-slate-50">
                         <TableHead className="text-xs font-bold w-12">#</TableHead>
                         <TableHead className="text-xs font-bold">Nama Barang</TableHead>
+                        <TableHead className="text-xs font-bold">Kategori</TableHead>
                         <TableHead className="text-xs font-bold">Satuan</TableHead>
+                        <TableHead className="text-xs font-bold text-right">Harga Acuan</TableHead>
                         <TableHead className="text-xs font-bold text-center">Stok Min</TableHead>
                         <TableHead className="text-xs font-bold text-center">Stok Awal</TableHead>
                         <TableHead className="text-xs font-bold">Status Validasi</TableHead>
@@ -766,7 +873,9 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
                         >
                           <TableCell className="text-xs font-mono">{row.rowNumber}</TableCell>
                           <TableCell className="text-xs font-bold">{row.name || '-'}</TableCell>
+                          <TableCell className="text-xs">{row.category}</TableCell>
                           <TableCell className="text-xs">{row.unit || '-'}</TableCell>
+                          <TableCell className="text-xs text-right font-semibold">{formatRp(row.unitPrice)}</TableCell>
                           <TableCell className="text-xs text-center">{row.minStock}</TableCell>
                           <TableCell className="text-xs text-center font-bold">
                             {row.initialStock > 0 ? `+${row.initialStock} (ADJUST)` : '0'}

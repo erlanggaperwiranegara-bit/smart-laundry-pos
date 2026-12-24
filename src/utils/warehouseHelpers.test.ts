@@ -206,12 +206,31 @@ describe('warehouseHelpers', () => {
     expect(rows[5].errorReason).toContain('Stok minimal harus angka >= 0');
   });
 
-  it('builds import preview flagging negative initial stock as invalid', () => {
+  it('builds import preview flagging negative initial stock or unit price as invalid and parses 6-col format', () => {
     const preview = buildMasterItemImportPreview(
-      [{ rowNumber: 2, name: 'Softener', unit: 'Jerigen 5L', minStockRaw: 3, initialStockRaw: -2 }],
+      [
+        { rowNumber: 2, name: 'Softener', unit: 'Jerigen 5L', minStockRaw: 3, initialStockRaw: -2 },
+        { rowNumber: 3, name: 'Parfum', category: 'Bahan Kimia', unit: 'Liter', unitPriceRaw: -100, minStockRaw: 1, initialStockRaw: 2 },
+      ],
       [plastik50]
     );
     expect(preview[0].status).toBe('invalid');
     expect(preview[0].errorReason).toContain('Stok awal harus angka >= 0');
+    expect(preview[1].status).toBe('invalid');
+    expect(preview[1].errorReason).toContain('Harga acuan harus angka >= 0');
+
+    const sixCol = parsePastedMasterItemsText(
+      [
+        'Nama Barang,Kategori,Satuan,Harga Acuan,Stok Minimal,Stok Awal',
+        'Deterjen Pro,Bahan Kimia,Jerigen 5L,85000,5,10',
+      ].join('\n'),
+      [plastik50]
+    );
+    expect(sixCol).toHaveLength(1);
+    expect(sixCol[0].status).toBe('valid_new');
+    expect(sixCol[0].category).toBe('Bahan Kimia');
+    expect(sixCol[0].unitPrice).toBe(85000);
+    expect(sixCol[0].minStock).toBe(5);
+    expect(sixCol[0].initialStock).toBe(10);
   });
 });

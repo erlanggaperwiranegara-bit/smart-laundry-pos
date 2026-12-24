@@ -88,6 +88,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
         .select('*')
         .eq('store_id', storeId)
         .eq('expense_date', todayStr)
+        .neq('status', 'VOIDED')
         .order('created_at', { ascending: true });
       if (error) return [];
       return (data || []) as ExpenseRecord88[];

@@ -2,13 +2,22 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CheckCircle2,
+  Droplets,
   Eye,
+  Flame,
   Lock,
+  MoreHorizontal,
   Receipt,
+  Shield,
+  ShoppingBag,
   Trash2,
   Upload,
   User,
+  Users,
   Wallet,
+  Wifi,
+  Wrench,
+  Zap,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -27,6 +36,7 @@ import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { compressImageFile } from '@/utils/imageCompression';
+import { OPEX_QUICK_CHIPS } from '@/types/warehouse';
 import {
   EXPENSE_FUNDING_LABELS,
   formatRp,
@@ -46,14 +56,30 @@ interface KasirExpenseModalProps {
   onExpenseAdded?: () => void;
 }
 
-const CATEGORIES: Array<{ value: ExpenseCategory88; label: string }> = [
-  { value: 'detergent', label: 'Deterjen' },
-  { value: 'plastic', label: 'Plastik' },
-  { value: 'gas', label: 'Gas' },
-  { value: 'electricity', label: 'Listrik' },
-  { value: 'kasbon', label: 'Kasbon' },
-  { value: 'other', label: 'Lainnya' },
-];
+const renderChipIcon = (key: string) => {
+  switch (key) {
+    case 'zap':
+      return <Zap className="h-4 w-4 shrink-0" />;
+    case 'flame':
+      return <Flame className="h-4 w-4 shrink-0" />;
+    case 'droplets':
+      return <Droplets className="h-4 w-4 shrink-0" />;
+    case 'wifi':
+      return <Wifi className="h-4 w-4 shrink-0" />;
+    case 'shield':
+      return <Shield className="h-4 w-4 shrink-0" />;
+    case 'wrench':
+      return <Wrench className="h-4 w-4 shrink-0" />;
+    case 'users':
+      return <Users className="h-4 w-4 shrink-0" />;
+    case 'shopping':
+      return <ShoppingBag className="h-4 w-4 shrink-0" />;
+    case 'wallet':
+      return <Wallet className="h-4 w-4 shrink-0" />;
+    default:
+      return <MoreHorizontal className="h-4 w-4 shrink-0" />;
+  }
+};
 
 const getTodayDateStr = () => {
   const now = new Date();
@@ -77,7 +103,8 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [expenseDate, setExpenseDate] = useState<string>(getTodayDateStr);
-  const [category, setCategory] = useState<ExpenseCategory88>('detergent');
+  const [selectedChipLabel, setSelectedChipLabel] = useState<string>('Token Listrik');
+  const [category, setCategory] = useState<ExpenseCategory88>('electricity');
   const [customCategory, setCustomCategory] = useState<string>('');
   const [employeeName, setEmployeeName] = useState<string>('');
   const [amountInput, setAmountInput] = useState<string>('');
@@ -122,6 +149,7 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
         .select('*')
         .eq('store_id', storeId)
         .eq('expense_date', todayStr)
+        .neq('status', 'VOIDED')
         .order('created_at', { ascending: false });
       if (error) throw error;
       return (data || []) as ExpenseRecord88[];
@@ -167,7 +195,8 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
 
   const resetForm = () => {
     setExpenseDate(getTodayDateStr());
-    setCategory('detergent');
+    setSelectedChipLabel('Token Listrik');
+    setCategory('electricity');
     setCustomCategory('');
     setEmployeeName('');
     setAmountInput('');
@@ -178,8 +207,8 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
   };
 
   const amount = Math.max(0, Number(amountInput) || 0);
-  const needsCustomCat = category === 'other';
-  const needsEmployee = category === 'kasbon';
+  const needsCustomCat = selectedChipLabel === 'Lainnya';
+  const needsEmployee = selectedChipLabel === 'Kasbon';
   const customCatValid = !needsCustomCat || customCategory.trim().length > 0;
   const employeeValid = !needsEmployee || employeeName.trim().length > 0;
   const maxExpenseNoPhoto = actionPermissions.max_expense_amount;
@@ -216,15 +245,22 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
 
     setSaving(true);
     try {
+      const resolvedOpexCat = needsCustomCat ? customCategory.trim() : selectedChipLabel;
+      const fundingChannel = fundingSource === 'cash_drawer' ? 'LACI_KASIR' : 'PUSAT_TRANSFER';
       const { error } = await (supabase as any).from('expenses').insert({
         store_id: storeId,
         expense_date: expenseDate,
         category,
-        custom_category: needsCustomCat ? customCategory.trim() : null,
+        custom_category: category === 'other' ? resolvedOpexCat : null,
         employee_name: needsEmployee ? employeeName.trim() : null,
         amount,
         description: description.trim(),
         funding_source: fundingSource,
+        funding_channel: fundingChannel,
+        expense_group: 'OPEX',
+        opex_category: resolvedOpexCat,
+        period_month: expenseDate.slice(0, 7),
+        status: 'ACTIVE',
         receipt_photo_url: receiptPhotoUrl || null,
         recorded_by_user_id: cashierId || null,
         recorded_by_name: cashierName,
@@ -232,11 +268,14 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
 
       if (error) throw error;
 
-      const labelDisplay = getExpenseCategoryDisplay({
-        category,
-        custom_category: needsCustomCat ? customCategory.trim() : null,
-        employee_name: needsEmployee ? employeeName.trim() : null,
-      });
+      const labelDisplay = needsEmployee
+        ? `Kasbon (${employeeName.trim()})`
+        : resolvedOpexCat ||
+          getExpenseCategoryDisplay({
+            category,
+            custom_category: category === 'other' ? resolvedOpexCat : null,
+            employee_name: needsEmployee ? employeeName.trim() : null,
+          });
 
       toast.success(
         fundingSource === 'cash_drawer'
@@ -307,26 +346,33 @@ export const KasirExpenseModal: React.FC<KasirExpenseModalProps> = ({
               </div>
             </div>
 
-            {/* Category Quick Buttons (including Kasbon & Lainnya) */}
+            {/* Category 1-Tap Icon Chips (OPEX Cabang & Kasbon) */}
             <div className="space-y-2">
-              <Label className="font-bold text-sm">Kategori Pengeluaran *</Label>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
-                {CATEGORIES.map((cat) => (
-                  <button
-                    key={cat.value}
-                    type="button"
-                    onClick={() => setCategory(cat.value)}
-                    className={`min-h-[48px] rounded-xl border-2 px-2 text-xs sm:text-sm font-extrabold transition-all ${
-                      category === cat.value
-                        ? cat.value === 'kasbon'
-                          ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
-                          : 'bg-rose-600 text-white border-rose-700 shadow-sm'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
+              <Label className="font-bold text-sm">Kategori Pengeluaran (Ketuk Cepat) *</Label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {OPEX_QUICK_CHIPS.map((chip) => {
+                  const active = selectedChipLabel === chip.label;
+                  return (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      onClick={() => {
+                        setSelectedChipLabel(chip.label);
+                        setCategory(chip.dbCategory as ExpenseCategory88);
+                      }}
+                      className={`min-h-[48px] rounded-xl border-2 px-3 py-2 text-xs sm:text-sm font-extrabold flex items-center gap-2 text-left transition-all ${
+                        active
+                          ? chip.label === 'Kasbon'
+                            ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
+                            : 'bg-rose-600 text-white border-rose-700 shadow-sm'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {renderChipIcon(chip.iconKey)}
+                      <span className="leading-tight">{chip.label}</span>
+                    </button>
+                  );
+                })}
               </div>
 
               {/* Conditional: Custom Category Input when "Lainnya" selected */}
