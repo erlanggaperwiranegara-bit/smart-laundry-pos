@@ -35,6 +35,8 @@ import { IroningPerformancePage } from "./pages/IroningPerformancePage";
 import { SetrikaWorkspacePage } from "./pages/SetrikaWorkspacePage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { KasbonPage } from "./pages/KasbonPage";
+import { AnalyticsCrmForecastPage } from "./pages/AnalyticsCrmForecastPage";
+import { BankQrisReconciliationPage } from "./pages/BankQrisReconciliationPage";
 
 // Mounted once for the app's lifetime: wires the unified offline-sync
 // trigger set (online event, focus/visibility, foreground poll) so queued
@@ -241,6 +243,30 @@ const App = () => (
                       <AppLayout>
                         <KasbonPage />
                       </AppLayout>
+                    </ProtectedRoute>
+                  } 
+                />
+                <Route 
+                  path="/analytics" 
+                  element={
+                    <ProtectedRoute>
+                      <OwnerRoute>
+                        <AppLayout>
+                          <AnalyticsCrmForecastPage />
+                        </AppLayout>
+                      </OwnerRoute>
+                    </ProtectedRoute>
+                  } 
+                />
+                <Route 
+                  path="/reconciliation" 
+                  element={
+                    <ProtectedRoute>
+                      <OwnerRoute allowManager>
+                        <AppLayout>
+                          <BankQrisReconciliationPage />
+                        </AppLayout>
+                      </OwnerRoute>
                     </ProtectedRoute>
                   } 
                 />
