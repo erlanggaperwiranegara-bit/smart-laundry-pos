@@ -10,7 +10,9 @@ export type AuditActionType =
   | 'rack_changed'
   | 'service_availability_changed'
   | 'ironing_reassigned'
-  | 'employee_permissions_updated';
+  | 'employee_permissions_updated'
+  | 'order_force_completed'
+  | 'order_bulk_force_completed';
 
 export interface AuditLogRow {
   id: string;
@@ -46,6 +48,14 @@ export const AUDIT_ACTION_LABELS: Record<string, { label: string; colorClass: st
   employee_permissions_updated: {
     label: 'Ubah Otoritas Karyawan',
     colorClass: 'bg-slate-900 text-white border-slate-900',
+  },
+  order_force_completed: {
+    label: 'Selesaikan Order Paksa',
+    colorClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+  },
+  order_bulk_force_completed: {
+    label: 'Selesaikan Order Massal',
+    colorClass: 'bg-emerald-900 text-white border-emerald-900',
   },
 };
 

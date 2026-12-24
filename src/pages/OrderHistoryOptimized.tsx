@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Ban,
+  Calendar,
   CheckCircle2,
   Clock,
   FileWarning,
@@ -32,6 +33,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   FinishDryerModal,
   FinishIroningModal,
@@ -39,6 +41,12 @@ import {
   RevisionRequestModal,
   StartWasherModal,
 } from '@/components/orders/ProductionActionModals';
+import { ForceCompleteOrderModal } from '@/components/orders/ForceCompleteOrderModal';
+import {
+  matchesOrderDateFilter,
+  type OrderDateBasis,
+  type OrderDatePreset,
+} from '@/utils/overdueHelpers';
 import { OrderOutputActionsDialog } from '@/components/pos/OrderOutputActionsDialog';
 import {
   ManagerDirectCancelModal,
@@ -101,13 +109,48 @@ export const OrderHistory = () => {
   usePageTitle('Produksi & Daftar Order - Laundry Pro 88');
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { currentStore, userStores } = useStore();
+  const { currentStore, userStores, switchStore } = useStore();
   const { user, appRole, actionPermissions } = useAuth();
   const queryClient = useQueryClient();
 
   const initialTab = searchParams.get('status') || 'all';
+  const initialQuery = searchParams.get('q') || '';
   const [statusFilter, setStatusFilter] = useState<string>(initialTab);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTerm] = useState(initialQuery);
+  const [datePreset, setDatePreset] = useState<OrderDatePreset>('all');
+  const [dateBasis, setDateBasis] = useState<OrderDateBasis>('order_date');
+  const [specificDate, setSpecificDate] = useState<string>('');
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [forceCompleteModal, setForceCompleteModal] = useState<{
+    orders: LaundryOrder88[];
+    isBulk: boolean;
+  } | null>(null);
+
+  const isOwner = isOwnerRole(appRole);
+
+  // Sync URL query parameters (?q=KODE_ORDER&store=STORE_ID&status=...) on mount & URL changes
+  const urlQueryParam = searchParams.get('q');
+  const urlStoreParam = searchParams.get('store');
+  const urlStatusParam = searchParams.get('status');
+
+  useEffect(() => {
+    if (urlStoreParam && urlStoreParam !== currentStore?.store_id) {
+      const canSwitch = userStores.some((s) => s.store_id === urlStoreParam);
+      if (canSwitch) {
+        switchStore(urlStoreParam);
+      }
+    }
+  }, [urlStoreParam, currentStore?.store_id, userStores, switchStore]);
+
+  useEffect(() => {
+    if (urlQueryParam !== null) {
+      setSearchTerm(urlQueryParam);
+      setStatusFilter(urlStatusParam || 'all');
+      setDatePreset('all');
+    } else if (urlStatusParam) {
+      setStatusFilter(urlStatusParam);
+    }
+  }, [urlQueryParam, urlStatusParam]);
 
   // Modal targets
   const [washerOrder, setWasherOrder] = useState<LaundryOrder88 | null>(null);
@@ -656,6 +699,10 @@ export const OrderHistory = () => {
         if (order.execution_status !== statusFilter) return false;
       }
 
+      if (!matchesOrderDateFilter(order, datePreset, dateBasis, specificDate)) {
+        return false;
+      }
+
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase();
         const code = getOrderDisplayCode(order).toLowerCase();
@@ -666,7 +713,47 @@ export const OrderHistory = () => {
       }
       return true;
     });
-  }, [orders, statusFilter, searchTerm]);
+  }, [orders, statusFilter, datePreset, dateBasis, specificDate, searchTerm]);
+
+  const selectableVisibleOrders = useMemo(
+    () =>
+      filteredOrders.filter(
+        (o) => o.execution_status !== 'completed' && o.execution_status !== 'cancelled'
+      ),
+    [filteredOrders]
+  );
+
+  const selectableVisibleIdSet = useMemo(
+    () => new Set(selectableVisibleOrders.map((o) => o.id)),
+    [selectableVisibleOrders]
+  );
+
+  const validSelectedIds = useMemo(
+    () => selectedOrderIds.filter((id) => selectableVisibleIdSet.has(id)),
+    [selectedOrderIds, selectableVisibleIdSet]
+  );
+
+  const allVisibleSelectableChecked =
+    selectableVisibleOrders.length > 0 &&
+    validSelectedIds.length === selectableVisibleOrders.length;
+
+  useEffect(() => {
+    setSelectedOrderIds([]);
+  }, [currentStore?.store_id, statusFilter, datePreset, dateBasis, specificDate]);
+
+  const toggleSelectOrder = (orderId: string) => {
+    setSelectedOrderIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelectableChecked) {
+      setSelectedOrderIds([]);
+    } else {
+      setSelectedOrderIds(selectableVisibleOrders.map((o) => o.id));
+    }
+  };
 
   const countByTab = useMemo(() => {
     const counts: Record<string, number> = { all: orders.length, pending_revision: 0 };
@@ -703,17 +790,126 @@ export const OrderHistory = () => {
         </div>
       </div>
 
-      {/* Search & Status Tabs */}
+      {/* Search, Date Filter & Status Tabs */}
       <div className="space-y-3">
-        <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-          <Input
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            placeholder="Cari Kode Order (PKY-042), Nama Pelanggan, 4 digit HP, atau Lokasi Rak..."
-            className="pl-9 bg-white"
-          />
+        <div className="flex flex-col lg:flex-row lg:items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+            <Input
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Cari Kode Order (PKY-042), Nama Pelanggan, 4 digit HP, atau Lokasi Rak..."
+              className="pl-9 bg-white"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
+            <span className="inline-flex items-center gap-1 text-xs font-bold text-slate-600">
+              <Calendar className="h-3.5 w-3.5" />
+            </span>
+            {(
+              [
+                { id: 'all', label: 'Semua' },
+                { id: 'today', label: 'Hari Ini' },
+                { id: 'yesterday', label: 'Kemarin' },
+                { id: 'last_7_days', label: '7 Hari' },
+                { id: 'specific', label: 'Tanggal' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => setDatePreset(preset.id)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-all ${
+                  datePreset === preset.id
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+
+            {datePreset === 'specific' && (
+              <Input
+                type="date"
+                value={specificDate}
+                onChange={(e) => setSpecificDate(e.target.value)}
+                className="h-7 w-36 text-xs px-2"
+              />
+            )}
+
+            <div className="flex items-center gap-0.5 pl-1 ml-0.5 border-l border-slate-200">
+              <button
+                type="button"
+                onClick={() => setDateBasis('order_date')}
+                className={`rounded-md px-2 py-1 text-[11px] font-bold transition-all ${
+                  dateBasis === 'order_date'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                Tgl Masuk
+              </button>
+              <button
+                type="button"
+                onClick={() => setDateBasis('estimated_completion')}
+                className={`rounded-md px-2 py-1 text-[11px] font-bold transition-all ${
+                  dateBasis === 'estimated_completion'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                Tgl Estimasi
+              </button>
+            </div>
+          </div>
         </div>
+
+        {/* Owner-only Bulk Action Toolbar */}
+        {isOwner && selectableVisibleOrders.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2">
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
+              <Checkbox
+                checked={allVisibleSelectableChecked}
+                onCheckedChange={() => toggleSelectAllVisible()}
+              />
+              <span>
+                Pilih Semua Order Aktif yang Tampil ({selectableVisibleOrders.length})
+              </span>
+            </label>
+
+            {validSelectedIds.length > 0 && (
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 text-xs text-slate-600"
+                  onClick={() => setSelectedOrderIds([])}
+                >
+                  Batal Pilih
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-lg"
+                  onClick={() => {
+                    const selected = selectableVisibleOrders.filter((o) =>
+                      validSelectedIds.includes(o.id)
+                    );
+                    if (selected.length > 0) {
+                      setForceCompleteModal({ orders: selected, isBulk: true });
+                    }
+                  }}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                  Selesaikan Terpilih ({validSelectedIds.length})
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-1.5">
           {STATUS_TABS.map((tab) => {
@@ -770,15 +966,24 @@ export const OrderHistory = () => {
               new Date(order.estimated_completion).getTime() < Date.now();
             const hasPendingRevision = order.revision_request?.status === 'pending';
 
+            const isSelectableForBulk =
+              isOwner &&
+              order.execution_status !== 'completed' &&
+              order.execution_status !== 'cancelled';
+            const isBulkChecked = isSelectableForBulk && validSelectedIds.includes(order.id);
+            const hasWriteOff = Boolean((order as unknown as { write_off_at?: string | null }).write_off_at);
+
             return (
               <Card
                 key={order.id}
                 className={`overflow-hidden border-2 transition-all ${
-                  order.execution_status === 'held_mismatch'
-                    ? 'border-red-400 bg-red-50/30'
-                    : hasPendingRevision
-                      ? 'border-amber-400 bg-amber-50/20'
-                      : 'border-slate-200 bg-white'
+                  isBulkChecked
+                    ? 'border-emerald-500 bg-emerald-50/20'
+                    : order.execution_status === 'held_mismatch'
+                      ? 'border-red-400 bg-red-50/30'
+                      : hasPendingRevision
+                        ? 'border-amber-400 bg-amber-50/20'
+                        : 'border-slate-200 bg-white'
                 }`}
               >
                 <CardContent className="p-4 space-y-3">
@@ -786,6 +991,12 @@ export const OrderHistory = () => {
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
+                        {isSelectableForBulk && (
+                          <Checkbox
+                            checked={isBulkChecked}
+                            onCheckedChange={() => toggleSelectOrder(order.id)}
+                          />
+                        )}
                         <span className="font-mono text-lg font-black tracking-wider text-blue-700 bg-blue-50 border border-blue-200 px-2.5 py-0.5 rounded-lg">
                           {code}
                         </span>
@@ -852,6 +1063,11 @@ export const OrderHistory = () => {
                             : ''}
                           {remaining > 0 ? ` (Sisa ${formatRp(remaining)})` : ''}
                         </Badge>
+                        {hasWriteOff && remaining > 0 && (
+                          <Badge className="bg-amber-100 text-amber-950 border border-amber-400 font-extrabold">
+                            Piutang / Write-off
+                          </Badge>
+                        )}
                         {order.is_instant_order ? (
                           <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                             <Clock className="h-3.5 w-3.5" />
@@ -1210,32 +1426,48 @@ export const OrderHistory = () => {
                         )}
                       </div>
 
-                      {/* Direct Cancel vs Ajukan Batal/Revisi gated by actionPermissions */}
-                      {canCancelOrderByWindow(order.created_at, actionPermissions, isOwnerRole(appRole))
-                        .allowed ? (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-bold"
-                          onClick={() => setDirectCancelOrder(order)}
-                        >
-                          <Ban className="h-3.5 w-3.5 mr-1" />
-                          Batalkan Order
-                        </Button>
-                      ) : (
-                        !hasPendingRevision &&
-                        actionPermissions.can_request_refund && (
+                      {/* Right-side Governance Actions: Force Complete (Manager/Owner) + Cancel/Revision */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isApprover && (
                           <Button
                             size="sm"
                             variant="outline"
-                            className="border-amber-300 text-amber-800 hover:bg-amber-50 text-xs"
-                            onClick={() => setRevisionOrder(order)}
+                            className="border-emerald-400 bg-emerald-50 text-emerald-900 hover:bg-emerald-100 text-xs font-extrabold"
+                            onClick={() =>
+                              setForceCompleteModal({ orders: [order], isBulk: false })
+                            }
                           >
-                            <FileWarning className="h-3.5 w-3.5 mr-1" />
-                            Ajukan Batal / Revisi
+                            <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
+                            Selesaikan Order
                           </Button>
-                        )
-                      )}
+                        )}
+
+                        {canCancelOrderByWindow(order.created_at, actionPermissions, isOwnerRole(appRole))
+                          .allowed ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="border-rose-300 text-rose-700 hover:bg-rose-50 text-xs font-bold"
+                            onClick={() => setDirectCancelOrder(order)}
+                          >
+                            <Ban className="h-3.5 w-3.5 mr-1" />
+                            Batalkan Order
+                          </Button>
+                        ) : (
+                          !hasPendingRevision &&
+                          actionPermissions.can_request_refund && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="border-amber-300 text-amber-800 hover:bg-amber-50 text-xs"
+                              onClick={() => setRevisionOrder(order)}
+                            >
+                              <FileWarning className="h-3.5 w-3.5 mr-1" />
+                              Ajukan Batal / Revisi
+                            </Button>
+                          )
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -1336,6 +1568,16 @@ export const OrderHistory = () => {
         onOpenChange={(v) => !v && setReassignIroningOrder(null)}
         order={reassignIroningOrder}
         onConfirm={handleReassignIroning}
+      />
+      <ForceCompleteOrderModal
+        open={!!forceCompleteModal}
+        onOpenChange={(v) => !v && setForceCompleteModal(null)}
+        orders={forceCompleteModal?.orders || []}
+        isBulkMode={forceCompleteModal?.isBulk || false}
+        onSuccess={() => {
+          setSelectedOrderIds([]);
+          refreshAll();
+        }}
       />
       <OrderOutputActionsDialog
         open={!!outputOrder}

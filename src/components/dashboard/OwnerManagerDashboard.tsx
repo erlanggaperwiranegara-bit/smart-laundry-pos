@@ -1,12 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
   Banknote,
   Building2,
+  Calendar,
+  CheckCircle2,
   ClipboardCheck,
   Clock,
   CreditCard,
+  ExternalLink,
   FileWarning,
   MapPin,
   MessageCircle,
@@ -29,11 +32,25 @@ import { useDailyRevenueLedger } from '@/hooks/useDailyRevenueLedger';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
 import {
   ManagerResolveMismatchModal,
   ManagerReviewApprovalModal,
   OrderAuditLogBadgeList,
 } from '@/components/orders/ManagerDirectActionModals';
+import { ForceCompleteOrderModal } from '@/components/orders/ForceCompleteOrderModal';
+import {
+  buildOrderHistoryDeepLink,
+  classifyOverdueTab,
+  formatOrderServiceSummary,
+  getOrderStageProgress,
+  getOverdueProcessStatusLabel,
+  matchesOrderDateFilter,
+  type OrderDateBasis,
+  type OrderDatePreset,
+  type OverdueTabKey,
+} from '@/utils/overdueHelpers';
 import {
   executeOrderCancellationWithRefund,
   getRefundMethodShortLabel,
@@ -51,6 +68,7 @@ import {
   getLast4Phone,
   getOrderDisplayCode,
   getRemainingBalance,
+  isAdminOrManagerRole,
   ROLE_LABELS,
   type LaundryOrder88,
   type ManagerAuditLogEntry,
@@ -68,12 +86,22 @@ export const OwnerManagerDashboard: React.FC = () => {
   const queryClient = useQueryClient();
 
   const isOwner = appRole === 'owner';
+  const canForceComplete = isAdminOrManagerRole(appRole);
   const activeOperationalStores = useMemo(
     () => userStores.filter((s) => s.is_active !== false),
     [userStores]
   );
 
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('ALL');
+  const [overdueTab, setOverdueTab] = useState<OverdueTabKey>('in_production');
+  const [overdueDatePreset, setOverdueDatePreset] = useState<OrderDatePreset>('all');
+  const [overdueDateBasis, setOverdueDateBasis] = useState<OrderDateBasis>('estimated_completion');
+  const [overdueSpecificDate, setOverdueSpecificDate] = useState<string>('');
+  const [selectedOverdueIds, setSelectedOverdueIds] = useState<string[]>([]);
+  const [forceCompleteModal, setForceCompleteModal] = useState<{
+    orders: LaundryOrder88[];
+    isBulk: boolean;
+  } | null>(null);
   const [resolveMismatchOrder, setResolveMismatchOrder] = useState<LaundryOrder88 | null>(null);
   const [reviewApprovalTarget, setReviewApprovalTarget] = useState<{
     order: LaundryOrder88;
@@ -160,15 +188,75 @@ export const OwnerManagerDashboard: React.FC = () => {
 
   const nowMs = Date.now();
 
-  // 2. Order Mendekati Deadline / Overdue
-  const deadlineOrders = useMemo(() => {
-    return orders.filter((o) => {
-      if (['completed', 'cancelled', 'ready_for_pickup'].includes(o.execution_status)) return false;
-      if (!o.estimated_completion) return false;
-      const estMs = new Date(o.estimated_completion).getTime();
-      return estMs - nowMs <= NEAR_DEADLINE_MS;
-    });
+  // 2. Order Mendekati Deadline / Overdue (dipisah: Masih di Produksi vs Sudah di Rak)
+  const overdueInProductionOrders = useMemo(() => {
+    return orders.filter(
+      (o) => classifyOverdueTab(o, nowMs, NEAR_DEADLINE_MS) === 'in_production'
+    );
   }, [orders, nowMs]);
+
+  const overdueReadyRackOrders = useMemo(() => {
+    return orders.filter(
+      (o) => classifyOverdueTab(o, nowMs, NEAR_DEADLINE_MS) === 'ready_rack'
+    );
+  }, [orders, nowMs]);
+
+  const deadlineOrders = overdueInProductionOrders;
+
+  const filteredOverdueOrders = useMemo(() => {
+    const source =
+      overdueTab === 'in_production' ? overdueInProductionOrders : overdueReadyRackOrders;
+    return source.filter((o) =>
+      matchesOrderDateFilter(o, overdueDatePreset, overdueDateBasis, overdueSpecificDate)
+    );
+  }, [
+    overdueTab,
+    overdueInProductionOrders,
+    overdueReadyRackOrders,
+    overdueDatePreset,
+    overdueDateBasis,
+    overdueSpecificDate,
+  ]);
+
+  useEffect(() => {
+    setSelectedOverdueIds([]);
+  }, [overdueTab, selectedBranchFilter, overdueDatePreset, overdueDateBasis, overdueSpecificDate]);
+
+  const visibleOverdueIdSet = useMemo(
+    () => new Set(filteredOverdueOrders.map((o) => o.id)),
+    [filteredOverdueOrders]
+  );
+  const validSelectedOverdueIds = useMemo(
+    () => selectedOverdueIds.filter((id) => visibleOverdueIdSet.has(id)),
+    [selectedOverdueIds, visibleOverdueIdSet]
+  );
+  const allVisibleOverdueSelected =
+    filteredOverdueOrders.length > 0 &&
+    validSelectedOverdueIds.length === filteredOverdueOrders.length;
+
+  const toggleOverdueSelect = (orderId: string) => {
+    setSelectedOverdueIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
+    );
+  };
+
+  const toggleSelectAllOverdue = () => {
+    if (allVisibleOverdueSelected) {
+      setSelectedOverdueIds([]);
+    } else {
+      setSelectedOverdueIds(filteredOverdueOrders.map((o) => o.id));
+    }
+  };
+
+  const openOrderDeepLink = (order: LaundryOrder88) => {
+    switchStore(order.store_id);
+    navigate(
+      buildOrderHistoryDeepLink({
+        orderCode: getOrderDisplayCode(order),
+        storeId: order.store_id,
+      })
+    );
+  };
 
   // 3. Order Tertahan (Selisih Potong / Komplain)
   const heldMismatchOrders = useMemo(() => {
@@ -551,8 +639,12 @@ export const OwnerManagerDashboard: React.FC = () => {
               <span>2. Deadline / Overdue</span>
               <Clock className="h-4 w-4" />
             </div>
-            <p className="text-3xl font-black text-orange-700 mt-1">{deadlineOrders.length}</p>
-            <p className="text-xs text-slate-600">Lewat / &le; 6 jam lagi</p>
+            <p className="text-3xl font-black text-orange-700 mt-1">
+              {overdueInProductionOrders.length}
+            </p>
+            <p className="text-xs text-slate-600">
+              Produksi • +{overdueReadyRackOrders.length} di rak lewat est.
+            </p>
           </CardContent>
         </Card>
 
@@ -707,49 +799,324 @@ export const OwnerManagerDashboard: React.FC = () => {
           </CardContent>
         </Card>
 
-        {/* Order Mendekati Deadline / Overdue */}
-        <Card className="border-orange-200 rounded-2xl">
-          <CardHeader className="pb-2">
-            <CardTitle className="text-base font-extrabold text-orange-900 flex items-center gap-2">
-              <Clock className="h-5 w-5" />
-              Order Mendekati Deadline / Overdue ({deadlineOrders.length})
-            </CardTitle>
+        {/* Order Mendekati Deadline / Overdue (Enriched + Priority Tabs + Date Filter + Force Complete + Owner Bulk) */}
+        <Card className="border-orange-200 rounded-2xl lg:col-span-2">
+          <CardHeader className="pb-3 space-y-3 border-b bg-slate-50/50">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <CardTitle className="text-base font-extrabold text-orange-950 flex items-center gap-2">
+                <Clock className="h-5 w-5 text-orange-600" />
+                Order Mendekati Deadline / Overdue (
+                {overdueInProductionOrders.length + overdueReadyRackOrders.length})
+              </CardTitle>
+
+              {/* Priority Tabs: Masih di Produksi (Red) vs Sudah di Rak (Yellow/Gray) */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOverdueTab('in_production')}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold border transition-all ${
+                    overdueTab === 'in_production'
+                      ? 'bg-red-600 text-white border-red-700 shadow-sm'
+                      : 'bg-red-50 text-red-800 border-red-200 hover:bg-red-100'
+                  }`}
+                >
+                  <span>Masih di Produksi</span>
+                  <Badge
+                    className={
+                      overdueTab === 'in_production'
+                        ? 'bg-white text-red-700 px-1.5 text-[11px] font-black'
+                        : 'bg-red-600 text-white px-1.5 text-[11px] font-black'
+                    }
+                  >
+                    {overdueInProductionOrders.length}
+                  </Badge>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOverdueTab('ready_rack')}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold border transition-all ${
+                    overdueTab === 'ready_rack'
+                      ? 'bg-amber-600 text-white border-amber-700 shadow-sm'
+                      : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                  }`}
+                >
+                  <span>Sudah di Rak (Belum Diambil)</span>
+                  <Badge
+                    className={
+                      overdueTab === 'ready_rack'
+                        ? 'bg-white text-amber-800 px-1.5 text-[11px] font-black'
+                        : 'bg-amber-600 text-white px-1.5 text-[11px] font-black'
+                    }
+                  >
+                    {overdueReadyRackOrders.length}
+                  </Badge>
+                </button>
+              </div>
+            </div>
+
+            {/* Date Filter Bar (Preset + Basis: Order Date vs Estimated Completion) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 font-bold text-slate-600 mr-0.5">
+                  <Calendar className="h-3.5 w-3.5" />
+                  Tanggal:
+                </span>
+                {(
+                  [
+                    { id: 'all', label: 'Semua' },
+                    { id: 'today', label: 'Hari Ini' },
+                    { id: 'yesterday', label: 'Kemarin' },
+                    { id: 'last_7_days', label: '7 Hari' },
+                    { id: 'specific', label: 'Pilih Tanggal' },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setOverdueDatePreset(p.id)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-bold border transition-all ${
+                      overdueDatePreset === p.id
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                {overdueDatePreset === 'specific' && (
+                  <Input
+                    type="date"
+                    value={overdueSpecificDate}
+                    onChange={(e) => setOverdueSpecificDate(e.target.value)}
+                    className="h-7 w-36 text-xs bg-white px-2"
+                  />
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setOverdueDateBasis('order_date')}
+                  className={`rounded-md px-2 py-1 text-[11px] font-bold transition-all ${
+                    overdueDateBasis === 'order_date'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Tgl Masuk
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOverdueDateBasis('estimated_completion')}
+                  className={`rounded-md px-2 py-1 text-[11px] font-bold transition-all ${
+                    overdueDateBasis === 'estimated_completion'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Tgl Estimasi
+                </button>
+              </div>
+            </div>
+
+            {/* Owner-only Bulk Action Toolbar */}
+            {isOwner && filteredOverdueOrders.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
+                  <Checkbox
+                    checked={allVisibleOverdueSelected}
+                    onCheckedChange={() => toggleSelectAllOverdue()}
+                  />
+                  <span>
+                    Pilih Semua yang Tampil ({filteredOverdueOrders.length})
+                  </span>
+                </label>
+
+                {validSelectedOverdueIds.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-8 text-xs text-slate-600"
+                      onClick={() => setSelectedOverdueIds([])}
+                    >
+                      Batal Pilih
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="h-8 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold rounded-lg"
+                      onClick={() => {
+                        const selectedOrders = filteredOverdueOrders.filter((o) =>
+                          validSelectedOverdueIds.includes(o.id)
+                        );
+                        if (selectedOrders.length > 0) {
+                          setForceCompleteModal({ orders: selectedOrders, isBulk: true });
+                        }
+                      }}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                      Selesaikan Terpilih ({validSelectedOverdueIds.length})
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
           </CardHeader>
-          <CardContent className="space-y-2.5">
-            {deadlineOrders.length === 0 ? (
-              <p className="text-sm text-slate-500 py-5 text-center">
-                Tidak ada order overdue atau mendekati deadline.
+
+          <CardContent className="space-y-2.5 pt-3 max-h-[540px] overflow-y-auto">
+            {filteredOverdueOrders.length === 0 ? (
+              <p className="text-sm text-slate-500 py-6 text-center">
+                {overdueTab === 'in_production'
+                  ? 'Tidak ada order yang masih di produksi melewati / mendekati deadline untuk filter ini.'
+                  : 'Tidak ada order yang sudah di rak melewati tanggal estimasi untuk filter ini.'}
               </p>
             ) : (
-              deadlineOrders.map((order) => {
+              filteredOverdueOrders.map((order) => {
                 const isOverdue =
                   order.estimated_completion &&
                   new Date(order.estimated_completion).getTime() < nowMs;
+                const remaining = getRemainingBalance(order);
+                const serviceSummary = formatOrderServiceSummary(order);
+                const processLabel = getOverdueProcessStatusLabel(order.execution_status);
+                const stages = getOrderStageProgress(order);
+                const isChecked = validSelectedOverdueIds.includes(order.id);
+                const isProdTab = overdueTab === 'in_production';
+
                 return (
                   <div
                     key={order.id}
-                    className="rounded-xl border border-orange-200 bg-orange-50/50 p-3.5 flex items-center justify-between gap-2 text-sm"
+                    className={`rounded-xl border p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-sm transition-all ${
+                      isChecked
+                        ? 'border-emerald-500 bg-emerald-50/40 ring-1 ring-emerald-300'
+                        : isProdTab
+                          ? 'border-red-200 bg-red-50/40'
+                          : 'border-amber-200 bg-amber-50/40'
+                    }`}
                   >
-                    <div>
-                      <p className="font-extrabold text-slate-900">
-                        <span className="font-mono text-blue-700 mr-2">
-                          {getOrderDisplayCode(order)}
-                        </span>
-                        {order.customer_name} • {getLast4Phone(order.customer_phone)}
-                      </p>
-                      <p className={`text-xs ${isOverdue ? 'text-red-700 font-bold' : 'text-orange-800 font-semibold'}`}>
-                        {isOverdue ? 'OVERDUE • ' : 'Segera Deadline • '}
-                        Est: {formatDateTimeID(order.estimated_completion)}
-                      </p>
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      {isOwner && (
+                        <Checkbox
+                          checked={isChecked}
+                          onCheckedChange={() => toggleOverdueSelect(order.id)}
+                          className="mt-1 shrink-0"
+                        />
+                      )}
+                      <div className="space-y-1.5 min-w-0 flex-1">
+                        {/* Identity + Branch + Unpaid Badge */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs font-black text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-md">
+                            {getOrderDisplayCode(order)}
+                          </span>
+                          <span className="font-extrabold text-slate-900">
+                            {order.customer_name} • {getLast4Phone(order.customer_phone)}
+                          </span>
+                          {isOwner && selectedBranchFilter === 'ALL' && (
+                            <Badge variant="outline" className="text-[10px] font-bold bg-white border-slate-300">
+                              {getBranchCodeByStore(order.store_id)}
+                            </Badge>
+                          )}
+                          {remaining > 0 ? (
+                            <Badge variant="destructive" className="text-[10px] font-extrabold">
+                              Belum Lunas • Sisa {formatRp(remaining)}
+                            </Badge>
+                          ) : (
+                            <Badge className="bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold">
+                              Lunas
+                            </Badge>
+                          )}
+                        </div>
+
+                        {/* Estimate Line */}
+                        <p
+                          className={`text-xs ${
+                            isProdTab
+                              ? isOverdue
+                                ? 'text-red-700 font-extrabold'
+                                : 'text-orange-800 font-bold'
+                              : 'text-amber-900 font-bold'
+                          }`}
+                        >
+                          {isProdTab
+                            ? isOverdue
+                              ? 'OVERDUE PRODUKSI • '
+                              : 'Segera Deadline • '
+                            : 'Di Rak (Lewat Estimasi) • '}
+                          Est: {formatDateTimeID(order.estimated_completion)}
+                          {order.rack_location ? ` • Rak: ${order.rack_location}` : ''}
+                        </p>
+
+                        {/* Enriched: Ringkasan Layanan + Qty */}
+                        <p className="text-xs text-slate-800 bg-white/90 border border-slate-200 rounded-lg px-2.5 py-1.5">
+                          <span className="font-bold text-slate-600">Layanan: </span>
+                          <span className="font-semibold">{serviceSummary}</span>
+                        </p>
+
+                        {/* Enriched: Status Proses + Indikator Progres Washer / Dryer / Setrika */}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <Badge
+                            className={
+                              isProdTab
+                                ? 'bg-red-100 text-red-900 border border-red-300 text-[11px] font-extrabold'
+                                : 'bg-amber-100 text-amber-950 border border-amber-300 text-[11px] font-extrabold'
+                            }
+                          >
+                            Status: {processLabel}
+                          </Badge>
+                          <div className="inline-flex flex-wrap items-center gap-1 text-[11px]">
+                            {stages.map((st, idx) => (
+                              <React.Fragment key={st.key}>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md font-bold border ${
+                                    st.state === 'done'
+                                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                      : st.state === 'active'
+                                        ? 'bg-blue-600 text-white border-blue-700'
+                                        : st.state === 'mismatch'
+                                          ? 'bg-red-600 text-white border-red-700'
+                                          : st.state === 'skipped'
+                                            ? 'bg-slate-100 text-slate-400 border-slate-200 line-through'
+                                            : 'bg-white text-slate-500 border-slate-300'
+                                  }`}
+                                >
+                                  {st.label}
+                                  {st.state === 'done' ? ' ✓' : st.state === 'active' ? ' •' : ''}
+                                </span>
+                                {idx < stages.length - 1 && (
+                                  <span className="text-slate-400 font-bold">→</span>
+                                )}
+                              </React.Fragment>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className="h-11 px-4 text-xs font-bold rounded-xl"
-                      onClick={() => openOrderBranch(order.store_id)}
-                    >
-                      Lihat Order
-                    </Button>
+
+                    {/* Action Buttons: Lihat Order (Deep-Link) + Selesaikan Order (Manager/Owner) */}
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="h-10 px-3.5 text-xs font-bold rounded-xl bg-white border-slate-300"
+                        onClick={() => openOrderDeepLink(order)}
+                      >
+                        <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
+                        Lihat Order
+                      </Button>
+                      {canForceComplete && (
+                        <Button
+                          type="button"
+                          className="h-10 px-3.5 text-xs font-extrabold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white"
+                          onClick={() =>
+                            setForceCompleteModal({ orders: [order], isBulk: false })
+                          }
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                          Selesaikan Order
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 );
               })
@@ -938,6 +1305,17 @@ export const OwnerManagerDashboard: React.FC = () => {
         order={reviewApprovalTarget?.order || null}
         decision={reviewApprovalTarget?.decision || 'approve'}
         onConfirm={handleReviewRevisionWithReason}
+      />
+
+      <ForceCompleteOrderModal
+        open={!!forceCompleteModal}
+        onOpenChange={(v) => !v && setForceCompleteModal(null)}
+        orders={forceCompleteModal?.orders || []}
+        isBulkMode={forceCompleteModal?.isBulk || false}
+        onSuccess={() => {
+          setSelectedOverdueIds([]);
+          refreshAll();
+        }}
       />
     </div>
   );
