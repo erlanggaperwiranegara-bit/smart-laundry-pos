@@ -21,6 +21,8 @@ export interface UnifiedExpenseSummary {
   totalBranchOperationalCost: number;
   /** Selisih Belanja Gudang/Shopee vs Barang Keluar Gudang = Perubahan Nilai Stok Gudang Pusat */
   centralWarehouseInventoryDelta: number;
+  /** Info arsip terpisah bila ada catatan pengeluaran lama bertag [KASBON] / category=kasbon (TIDAK masuk OPEX) */
+  legacyKasbonArchiveTotal: number;
   byCategory: Array<{
     category: string;
     laciKasir: number;
@@ -67,11 +69,22 @@ export function resolveCanonicalOpexCategory(exp: Pick<UnifiedExpenseRow, 'opex_
   }
 }
 
+export function isLegacyKasbonExpense(
+  exp: Pick<UnifiedExpenseRow, 'category' | 'opex_category' | 'custom_category' | 'description'>
+): boolean {
+  if (exp.category === 'kasbon') return true;
+  if ((exp.opex_category || '').trim().toLowerCase() === 'kasbon') return true;
+  if (/^\s*\[kasbon\]/i.test(exp.description || '')) return true;
+  if (/^\s*\[kasbon\]/i.test(exp.custom_category || '')) return true;
+  return false;
+}
+
 /**
  * Computes Unified Expense metrics strictly free of double counting:
  * - Cash Out = OPEX + Warehouse Purchases (Shopee/Supplier) + Fixed Costs
  * - Branch Operational Cost = Warehouse OUT COGS (unit_price_snapshot) + OPEX + Fixed Costs
  * - Central Warehouse Stock Value Delta = Warehouse Purchases - Warehouse OUT COGS
+ * - Strictly excludes legacy [KASBON] / category='kasbon' entries from OPEX (tracked separately as archive info).
  */
 export function computeUnifiedExpenseMetrics(params: {
   expenses: UnifiedExpenseRow[];
@@ -86,6 +99,7 @@ export function computeUnifiedExpenseMetrics(params: {
   let opexPusatTransfer = 0;
   let warehousePurchaseTotal = 0;
   let fixedCostTotal = 0;
+  let legacyKasbonArchiveTotal = 0;
 
   const categoryMap = new Map<
     string,
@@ -102,6 +116,12 @@ export function computeUnifiedExpenseMetrics(params: {
     if (!isAll) {
       if (group === 'WAREHOUSE_PURCHASE' && exp.is_central_warehouse) continue;
       if (exp.store_id !== params.selectedStoreId) continue;
+    }
+
+    // Kasbon is employee receivable, NEVER OPEX
+    if (isLegacyKasbonExpense(exp)) {
+      legacyKasbonArchiveTotal += amt;
+      continue;
     }
 
     const channel = resolveExpenseFundingChannel(exp);
@@ -165,6 +185,7 @@ export function computeUnifiedExpenseMetrics(params: {
     warehouseOutCogsTotal,
     totalBranchOperationalCost,
     centralWarehouseInventoryDelta,
+    legacyKasbonArchiveTotal,
     byCategory,
   };
 }
@@ -255,6 +276,7 @@ export function computeIncomeStatement(params: {
 
   for (const exp of params.expenses) {
     if (exp.status === 'VOIDED') continue;
+    if (isLegacyKasbonExpense(exp)) continue;
     const group = exp.expense_group || 'OPEX';
     if (group === 'WAREHOUSE_PURCHASE') continue;
     if (!isAll && exp.store_id !== params.selectedStoreId) continue;

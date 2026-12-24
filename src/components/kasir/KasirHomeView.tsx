@@ -22,6 +22,7 @@ import {
   Shirt,
   Sparkles,
   UserCheck,
+  Wallet,
   Waves,
   Wrench,
   X,
@@ -555,6 +556,15 @@ export const KasirHomeView: React.FC = () => {
                 Status Layanan
               </Button>
             )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => navigate('/kasbon')}
+              className="h-12 px-3.5 text-sm font-bold border-indigo-300 text-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 rounded-xl"
+            >
+              <Wallet className="h-4 w-4 mr-1.5" />
+              Kasbon
+            </Button>
             {homePermissions.can_record_expense && (
               <Button
                 type="button"

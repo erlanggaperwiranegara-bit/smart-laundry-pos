@@ -167,7 +167,6 @@ export const OPEX_QUICK_CHIPS = [
   { label: 'Servis / Perawatan', dbCategory: 'maintenance' as const, iconKey: 'wrench' as const },
   { label: 'Total Gaji Cabang', dbCategory: 'other' as const, iconKey: 'users' as const },
   { label: 'Belanja Darurat', dbCategory: 'other' as const, iconKey: 'shopping' as const },
-  { label: 'Kasbon', dbCategory: 'kasbon' as const, iconKey: 'wallet' as const },
   { label: 'Lainnya', dbCategory: 'other' as const, iconKey: 'more' as const },
 ] as const;
 

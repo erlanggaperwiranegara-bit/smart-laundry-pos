@@ -27,6 +27,8 @@ import { supabase } from '@/integrations/supabase/client';
 import { useStore } from '@/contexts/StoreContext';
 import type { DailyRevenueSummary88 } from '@/hooks/useDailyRevenueLedger';
 import { computeShiftTargetCash } from '@/utils/orderCancellationRefund';
+import type { KasbonRequestRow, KasbonVoidReturnRow } from '@/types/kasbon';
+import { getKasbonEffectiveAmount } from '@/utils/kasbonHelpers';
 import {
   buildShiftClosingWAMessage,
   buildWhatsAppUrl,
@@ -95,6 +97,50 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     },
   });
 
+  // Open-shift CASH_DRAWER Kasbon disbursements (shift_id IS NULL) — strictly separate from Sales & OPEX
+  const { data: openShiftKasbons = [] } = useQuery({
+    queryKey: ['shift-kasbon', 'disbursed', storeId],
+    enabled: open && !!storeId,
+    queryFn: async (): Promise<KasbonRequestRow[]> => {
+      const { data, error } = await (supabase as any)
+        .from('kasbon_requests')
+        .select('*')
+        .eq('disburse_branch_id', storeId)
+        .eq('channel', 'CASH_DRAWER')
+        .eq('status', 'DISBURSED')
+        .is('shift_id', null)
+        .order('disbursed_at', { ascending: true });
+      if (error) return [];
+      return (data || []) as KasbonRequestRow[];
+    },
+  });
+
+  // Open-shift Kasbon Void Returns (only adds back physical cash drawer, NEVER sales revenue)
+  const { data: openShiftKasbonReturns = [] } = useQuery({
+    queryKey: ['shift-kasbon', 'void-returns', storeId],
+    enabled: open && !!storeId,
+    queryFn: async (): Promise<KasbonVoidReturnRow[]> => {
+      const { data, error } = await (supabase as any)
+        .from('kasbon_void_returns')
+        .select('*')
+        .eq('store_id', storeId)
+        .is('shift_id', null)
+        .order('created_at', { ascending: true });
+      if (error) return [];
+      return (data || []) as KasbonVoidReturnRow[];
+    },
+  });
+
+  const kasbonCashDrawerTotal = useMemo(
+    () => openShiftKasbons.reduce((sum, k) => sum + getKasbonEffectiveAmount(k), 0),
+    [openShiftKasbons]
+  );
+
+  const kasbonVoidReturnsTotal = useMemo(
+    () => openShiftKasbonReturns.reduce((sum, r) => sum + Number(r.amount || 0), 0),
+    [openShiftKasbonReturns]
+  );
+
   const totalExpensesToday = useMemo(
     () => todayExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0),
     [todayExpenses]
@@ -121,12 +167,16 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   const cashRefunds = Number(revenue.cashRefunds || 0);
   const nonCashRefunds = Number(revenue.nonCashRefunds || 0);
   const totalRefunds = Number(revenue.totalRefunds || 0);
-  const targetCashFisik = computeShiftTargetCash({
+  const baseTargetCash = computeShiftTargetCash({
     openingCash,
     grossCashSales,
     cashDrawerExpenses,
     cashRefunds,
   });
+  const targetCashFisik = Math.max(
+    0,
+    Math.round(baseTargetCash - kasbonCashDrawerTotal + kasbonVoidReturnsTotal)
+  );
 
   useEffect(() => {
     if (open) {
@@ -181,34 +231,50 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     setSaving(true);
     try {
       const branchCode = getBranchCodeByStore(storeId, storeName);
-      await (supabase as any).from('shift_closings').insert({
-        store_id: storeId,
-        branch_code: branchCode,
-        branch_name: storeName,
-        cashier_name: cashierName,
-        clock_in_at: clockInAt || new Date().toISOString(),
-        closed_at: new Date().toISOString(),
-        opening_cash: openingCash,
-        cash_sales: revenue.cash,
-        cash_drawer_expenses: cashDrawerExpenses,
-        cash_refunds: cashRefunds,
-        non_cash_refunds: nonCashRefunds,
-        cash_expected: targetCashFisik,
-        cash_counted: cashCounted,
-        cash_diff: cashDiff,
-        edc_total: revenue.edc,
-        qris_total: revenue.qris,
-        transfer_total: revenue.transfer,
-        grand_total: revenue.total,
-        unpaid_receivables: revenue.unpaidReceivablesToday,
-        notes:
-          notes.trim() ||
-          (cashDiff === 0
-            ? `Laci kasir cocok 100% (Modal ${formatRp(openingCash)} + Cash Masuk ${formatRp(grossCashSales)} - Pengeluaran Laci ${formatRp(cashDrawerExpenses)}${cashRefunds > 0 ? ` - Refund Tunai ${formatRp(cashRefunds)}` : ''}).`
-            : undefined),
-      });
+      const { data: insertedShift, error: shiftErr } = await (supabase as any)
+        .from('shift_closings')
+        .insert({
+          store_id: storeId,
+          branch_code: branchCode,
+          branch_name: storeName,
+          cashier_name: cashierName,
+          clock_in_at: clockInAt || new Date().toISOString(),
+          closed_at: new Date().toISOString(),
+          opening_cash: openingCash,
+          cash_sales: revenue.cash,
+          cash_drawer_expenses: cashDrawerExpenses,
+          kasbon_cash_drawer: kasbonCashDrawerTotal,
+          kasbon_void_returns: kasbonVoidReturnsTotal,
+          cash_refunds: cashRefunds,
+          non_cash_refunds: nonCashRefunds,
+          cash_expected: targetCashFisik,
+          cash_counted: cashCounted,
+          cash_diff: cashDiff,
+          edc_total: revenue.edc,
+          qris_total: revenue.qris,
+          transfer_total: revenue.transfer,
+          grand_total: revenue.total,
+          unpaid_receivables: revenue.unpaidReceivablesToday,
+          notes:
+            notes.trim() ||
+            (cashDiff === 0
+              ? `Laci kasir cocok 100% (Modal ${formatRp(openingCash)} + Cash Masuk ${formatRp(grossCashSales)} - Pengeluaran Laci ${formatRp(cashDrawerExpenses)}${cashRefunds > 0 ? ` - Refund Tunai ${formatRp(cashRefunds)}` : ''}${kasbonCashDrawerTotal > 0 ? ` - Kasbon Laci ${formatRp(kasbonCashDrawerTotal)}` : ''}${kasbonVoidReturnsTotal > 0 ? ` + Pengembalian Kasbon Void ${formatRp(kasbonVoidReturnsTotal)}` : ''}).`
+              : undefined),
+        })
+        .select('id')
+        .single();
+      if (shiftErr) throw shiftErr;
+
+      if (insertedShift?.id && (openShiftKasbons.length > 0 || openShiftKasbonReturns.length > 0)) {
+        await (supabase as any).rpc('kasbon_link_closed_shift', {
+          p_store_id: storeId,
+          p_shift_id: insertedShift.id,
+        });
+      }
 
       queryClient.invalidateQueries({ queryKey: ['shift-closings'] });
+      queryClient.invalidateQueries({ queryKey: ['shift-kasbon'] });
+      queryClient.invalidateQueries({ queryKey: ['kasbon-requests'] });
       toast.success('Rekap Tutup Shift berhasil disimpan ke Dashboard Owner & Manager!');
       if (alsoSendWA) {
         openShiftWhatsApp();
@@ -334,6 +400,39 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
                 </span>
                 <span className="font-bold">-{formatRp(cashRefunds)}</span>
               </div>
+              <div className="flex justify-between text-amber-900">
+                <span className="flex items-center gap-1.5">
+                  <MinusCircle className="h-3.5 w-3.5 text-amber-600" />
+                  Kasbon Cash Laci ({openShiftKasbons.length} cair)
+                </span>
+                <span className="font-bold">-{formatRp(kasbonCashDrawerTotal)}</span>
+              </div>
+              {kasbonVoidReturnsTotal > 0 && (
+                <div className="flex justify-between text-teal-800">
+                  <span className="flex items-center gap-1.5">
+                    <PlusCircle className="h-3.5 w-3.5 text-teal-600" />
+                    Pengembalian Kasbon Void Laci ({openShiftKasbonReturns.length})
+                  </span>
+                  <span className="font-bold">+{formatRp(kasbonVoidReturnsTotal)}</span>
+                </div>
+              )}
+              {openShiftKasbons.length > 0 && (
+                <div className="rounded-lg bg-amber-50/70 border border-amber-200 p-2 space-y-1 text-[11px] text-amber-950">
+                  <p className="font-bold">
+                    Rincian Kasbon Cash Laci Shift Ini (tidak memotong Omzet/OPEX):
+                  </p>
+                  {openShiftKasbons.map((k) => (
+                    <div key={k.id} className="flex justify-between gap-2">
+                      <span className="truncate">
+                        • Penerima: <b>{k.employee_name}</b> (Kasir: {k.disbursed_by_name || '-'})
+                      </span>
+                      <span className="font-bold text-amber-900 shrink-0">
+                        -{formatRp(getKasbonEffectiveAmount(k))}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {nonCashRefunds > 0 && (
                 <p className="text-[11px] text-slate-500 pl-5">
                   * Info: Refund Non-Tunai / Transfer ({formatRp(nonCashRefunds)}) mengurangi pendapatan

@@ -34,6 +34,7 @@ import { WarehousePage } from "./pages/WarehousePage";
 import { IroningPerformancePage } from "./pages/IroningPerformancePage";
 import { SetrikaWorkspacePage } from "./pages/SetrikaWorkspacePage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
+import { KasbonPage } from "./pages/KasbonPage";
 
 // Mounted once for the app's lifetime: wires the unified offline-sync
 // trigger set (online event, focus/visibility, foreground poll) so queued
@@ -229,6 +230,16 @@ const App = () => (
                     <ProtectedRoute>
                       <AppLayout>
                         <ExpensesPage />
+                      </AppLayout>
+                    </ProtectedRoute>
+                  } 
+                />
+                <Route 
+                  path="/kasbon" 
+                  element={
+                    <ProtectedRoute>
+                      <AppLayout>
+                        <KasbonPage />
                       </AppLayout>
                     </ProtectedRoute>
                   } 

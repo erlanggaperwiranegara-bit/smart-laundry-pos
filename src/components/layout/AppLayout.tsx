@@ -19,6 +19,7 @@ import {
   Sparkles,
   UserCog,
   Users,
+  Wallet,
   Wrench,
   X,
 } from 'lucide-react';
@@ -178,6 +179,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             { label: 'Pelanggan', path: '/customers', icon: Users },
             { label: 'Layanan', path: '/services', icon: Wrench },
             { label: 'Gudang', path: '/warehouse', icon: Boxes },
+            { label: 'Kasbon Karyawan', path: '/kasbon', icon: Wallet },
           ],
         },
         {
@@ -202,6 +204,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children }) => {
             { label: 'Pelanggan', path: '/customers', icon: Users },
             { label: 'Layanan', path: '/services', icon: Wrench },
             { label: 'Gudang', path: '/warehouse', icon: Boxes },
+            { label: 'Kasbon Karyawan', path: '/kasbon', icon: Wallet },
             ...(canIron ? [{ label: 'Setrika', path: '/setrika', icon: Shirt }] : []),
             { label: 'Kinerja Setrika', path: '/ironing-performance', icon: Sparkles },
           ],

@@ -664,6 +664,16 @@ export const UnifiedExpensesTab: React.FC = () => {
         </Card>
       </div>
 
+      {/* Legacy [KASBON] Archive Info (strictly excluded from OPEX & P&L) */}
+      {summary.legacyKasbonArchiveTotal > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-950">
+          <b>Info Arsip Kasbon Lama (di luar OPEX):</b> ditemukan catatan lama bertag{' '}
+          <code>[KASBON]</code> sebesar <b>{formatRp(summary.legacyKasbonArchiveTotal)}</b> —
+          otomatis dikecualikan dari Total OPEX &amp; Laba Rugi. Seluruh kasbon aktif dikelola di
+          menu <b>Kasbon Karyawan</b>.
+        </div>
+      )}
+
       {/* Central Warehouse Stock Value Delta Info Banner */}
       {selectedStoreId === 'ALL' && (
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">

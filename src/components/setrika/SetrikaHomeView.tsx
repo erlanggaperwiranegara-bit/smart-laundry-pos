@@ -12,6 +12,7 @@ import {
   Shirt,
   Sparkles,
   UserCheck,
+  Wallet,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -480,6 +481,17 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {!embedded && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => navigate('/kasbon')}
+                  className="h-11 px-3 font-bold border-indigo-300 text-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 rounded-xl text-xs"
+                >
+                  <Wallet className="h-4 w-4 sm:mr-1.5" />
+                  <span className="hidden sm:inline">Kasbon</span>
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="outline"

@@ -71,6 +71,19 @@ describe('pnlCalculations', () => {
         description: 'Salah input - VOIDED',
         status: 'VOIDED',
       },
+      {
+        id: 'e-5',
+        store_id: STORE_PKY,
+        expense_date: '2026-12-18',
+        category: 'other',
+        opex_category: 'Lainnya',
+        expense_group: 'OPEX',
+        funding_source: 'cash_drawer',
+        funding_channel: 'LACI_KASIR',
+        amount: 150000,
+        description: '[KASBON] Uji arsip kasbon lama tidak boleh masuk OPEX',
+        status: 'ACTIVE',
+      },
     ];
 
     const warehouseOuts: WarehouseTransactionRow[] = [
@@ -118,6 +131,8 @@ describe('pnlCalculations', () => {
     expect(allSummary.totalBranchOperationalCost).toBe(5133333);
     // Central Warehouse Stock Value Delta = 1,200,000 - 400,000 = +800,000
     expect(allSummary.centralWarehouseInventoryDelta).toBe(800000);
+    // Legacy [KASBON] archive excluded from OPEX & tracked separately
+    expect(allSummary.legacyKasbonArchiveTotal).toBe(150000);
   });
 
   it('computes full Income Statement with overrides, tax modes, and safe margin percentages (including revenue = 0)', () => {
