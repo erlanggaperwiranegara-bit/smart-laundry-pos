@@ -46,6 +46,7 @@ import { CloseShiftModal } from '@/components/kasir/CloseShiftModal';
 import { QuickPickupModal } from '@/components/kasir/QuickPickupModal';
 import { KasirExpenseModal } from '@/components/kasir/KasirExpenseModal';
 import { PrinterSettingsModal } from '@/components/thermal/PrinterSettingsModal';
+import { BranchIncomingShipmentsCard } from '@/components/warehouse/BranchIncomingShipmentsCard';
 import { useThermalPrinter } from '@/contexts/ThermalPrinterContext';
 import {
   FinishDryerModal,
@@ -616,6 +617,9 @@ export const KasirHomeView: React.FC = () => {
           </div>
         </CardContent>
       </Card>
+
+      {/* Kiriman Gudang Pusat Menunggu Konfirmasi (otomatis sembunyi jika 0) */}
+      <BranchIncomingShipmentsCard />
 
       {/* b. KARTU PENDAPATAN MASUK HARI INI (AUTO-UPDATE REAL-TIME) */}
       {homePermissions.show_daily_revenue && (

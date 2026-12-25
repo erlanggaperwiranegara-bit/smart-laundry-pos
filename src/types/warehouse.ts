@@ -1,5 +1,31 @@
 export type WarehouseJournalType = 'IN' | 'OUT' | 'ADJUST' | 'VOID_REVERSAL';
 export type WarehouseTxStatus = 'ACTIVE' | 'SHIPPED' | 'RECEIVED' | 'VOIDED';
+export type WarehouseTargetRole = 'ALL' | 'KASIR' | 'SETRIKA';
+
+export const WAREHOUSE_TARGET_ROLE_OPTIONS: Array<{
+  value: WarehouseTargetRole;
+  label: string;
+}> = [
+  { value: 'ALL', label: 'Semua Staf Cabang' },
+  { value: 'KASIR', label: 'Kasir' },
+  { value: 'SETRIKA', label: 'Bagian Setrika' },
+];
+
+export const WAREHOUSE_TARGET_ROLE_LABELS: Record<WarehouseTargetRole, string> = {
+  ALL: 'Semua Staf Cabang',
+  KASIR: 'Kasir',
+  SETRIKA: 'Bagian Setrika',
+};
+
+export interface WarehouseBranchStaffOption {
+  id: string;
+  full_name: string;
+  email?: string | null;
+  app_role: string;
+  can_iron?: boolean | null;
+  store_id: string | null;
+  is_active?: boolean | null;
+}
 
 export const WAREHOUSE_ITEM_CATEGORIES = [
   'Bahan Kimia',
@@ -40,6 +66,9 @@ export interface WarehouseTransactionRow {
   quantity: number;
   supplier_or_source?: string | null;
   target_store_id?: string | null;
+  target_role?: WarehouseTargetRole | string | null;
+  target_user_id?: string | null;
+  target_user_name?: string | null;
   receiver_name?: string | null;
   notes?: string | null;
   recorded_by_name?: string;
@@ -51,9 +80,12 @@ export interface WarehouseTransactionRow {
   voided_by_name?: string | null;
   voided_at?: string | null;
   received_by?: string | null;
+  received_by_user_id?: string | null;
+  received_by_role?: string | null;
   received_by_name?: string | null;
   received_at?: string | null;
   receive_notes?: string | null;
+  received_note?: string | null;
   created_at: string;
   updated_at?: string | null;
 }

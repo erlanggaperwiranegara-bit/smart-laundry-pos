@@ -442,31 +442,82 @@ export async function exportWarehouseToExcel(params: {
     });
   } else {
     s1.columns = [
-      { header: 'Tanggal', key: 'date', width: 15 },
+      { header: 'Tanggal Kirim', key: 'date', width: 15 },
       { header: 'Cabang Tujuan', key: 'branch', width: 26 },
       { header: 'Nama Barang', key: 'item', width: 28 },
-      { header: 'Satuan', key: 'unit', width: 18 },
+      { header: 'Satuan', key: 'unit', width: 16 },
       { header: 'Qty', key: 'qty', width: 10 },
-      { header: 'Penerima / Petugas', key: 'receiver', width: 22 },
-      { header: 'Dicatat Oleh', key: 'actor', width: 22 },
-      { header: 'Catatan', key: 'notes', width: 34 },
+      { header: 'Status', key: 'status', width: 14 },
+      { header: 'Target Penerima', key: 'target', width: 26 },
+      { header: 'Diterima Oleh', key: 'receivedBy', width: 24 },
+      { header: 'Role Penerima', key: 'receivedRole', width: 16 },
+      { header: 'Waktu Diterima', key: 'receivedAt', width: 20 },
+      { header: 'Dicatat Oleh', key: 'actor', width: 20 },
+      { header: 'Catatan Pengiriman', key: 'notes', width: 28 },
+      { header: 'Catatan Penerimaan', key: 'receivedNote', width: 28 },
     ];
     styleHeaderRow(s1.getRow(1), 'FF1D4ED8');
+    const targetRoleLabels: Record<string, string> = {
+      ALL: 'Semua Staf Cabang',
+      KASIR: 'Kasir',
+      SETRIKA: 'Bagian Setrika',
+    };
+    const roleLabels: Record<string, string> = {
+      kasir: 'Kasir',
+      setrika: 'Bagian Setrika',
+      operator: 'Bagian Setrika',
+      manager: 'Manager',
+      kepala_cabang: 'Manager',
+      owner: 'Owner',
+    };
     params.rows.forEach((r) => {
       const branch =
         (r.target_store_id && params.storeNameMap?.[r.target_store_id]) ||
         getBranchNameById(r.target_store_id);
+      const tRoleKey = String(r.target_role || '').toUpperCase();
+      const tRoleLabel = targetRoleLabels[tRoleKey] || 'Semua Staf Cabang';
+      const targetText = r.target_user_name
+        ? tRoleKey === 'ALL' || !tRoleKey
+          ? `Semua Staf Cabang • ${r.target_user_name}`
+          : `${tRoleLabel} • ${r.target_user_name}`
+        : !r.target_role && r.status === 'SHIPPED' && r.receiver_name
+          ? r.receiver_name
+          : tRoleLabel;
+      const isReceived = r.status === 'RECEIVED';
+      const receivedByName = isReceived
+        ? r.received_by_name || r.receiver_name || '-'
+        : '-';
+      const receivedRoleText =
+        isReceived && r.received_by_role
+          ? roleLabels[r.received_by_role.toLowerCase()] || r.received_by_role
+          : '-';
+      const receivedAtText =
+        isReceived && r.received_at
+          ? new Date(r.received_at).toLocaleString('id-ID', {
+              day: '2-digit',
+              month: 'short',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : '-';
       const row = s1.addRow({
         date: r.tx_date,
         branch,
         item: r.item_name,
         unit: r.category_unit,
         qty: Number(r.quantity),
-        receiver: r.receiver_name || '-',
+        status: r.status || 'SHIPPED',
+        target: targetText,
+        receivedBy: receivedByName,
+        receivedRole: receivedRoleText,
+        receivedAt: receivedAtText,
         actor: r.recorded_by_name,
         notes: r.notes || '-',
+        receivedNote: r.received_note || r.receive_notes || '-',
       });
       row.getCell('qty').alignment = { horizontal: 'center' };
+      row.getCell('status').alignment = { horizontal: 'center' };
     });
   }
 

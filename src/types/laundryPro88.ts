@@ -83,7 +83,17 @@ export interface WarehouseTransaction88 {
   quantity: number;
   supplier_or_source?: string | null;
   target_store_id?: string | null;
+  target_role?: string | null;
+  target_user_id?: string | null;
+  target_user_name?: string | null;
   receiver_name?: string | null;
+  status?: string | null;
+  received_by_user_id?: string | null;
+  received_by_role?: string | null;
+  received_by_name?: string | null;
+  received_at?: string | null;
+  received_note?: string | null;
+  receive_notes?: string | null;
   notes?: string | null;
   recorded_by_name: string;
   created_at: string;
@@ -1235,7 +1245,44 @@ export function buildWarehouseRecapWAMessage(params: {
             const branch =
               (r.target_store_id && params.storeNameMap?.[r.target_store_id]) ||
               getBranchShortNameById(r.target_store_id);
-            return `${i + 1}. [${r.tx_date}] *${r.item_name}* — ${r.quantity} ${r.category_unit} → *${branch}* (Penerima: ${r.receiver_name || '-'})${r.notes ? ` • ${r.notes}` : ''}`;
+            const roleMap: Record<string, string> = {
+              ALL: 'Semua Staf Cabang',
+              KASIR: 'Kasir',
+              SETRIKA: 'Bagian Setrika',
+            };
+            const targetRoleKey = String(r.target_role || '').toUpperCase();
+            const targetRoleLabel = roleMap[targetRoleKey] || 'Semua Staf Cabang';
+            const targetLabel = r.target_user_name
+              ? targetRoleKey === 'ALL' || !targetRoleKey
+                ? `Semua Staf Cabang • ${r.target_user_name}`
+                : `${targetRoleLabel} • ${r.target_user_name}`
+              : !r.target_role && r.status === 'SHIPPED' && r.receiver_name
+                ? r.receiver_name
+                : targetRoleLabel;
+
+            const isReceived = r.status === 'RECEIVED';
+            const actualName = r.received_by_name || (isReceived ? r.receiver_name : null);
+            const roleHumanMap: Record<string, string> = {
+              kasir: 'Kasir',
+              setrika: 'Bagian Setrika',
+              operator: 'Bagian Setrika',
+              manager: 'Manager',
+              kepala_cabang: 'Manager',
+              owner: 'Owner',
+            };
+            const actualRole = r.received_by_role
+              ? roleHumanMap[r.received_by_role.toLowerCase()] || r.received_by_role
+              : null;
+            const statusText = isReceived
+              ? `Diterima: ${actualName || '-'}${actualRole ? ` (${actualRole})` : ''}`
+              : 'Status: Menunggu Konfirmasi (SHIPPED)';
+            const recNote = r.received_note || r.receive_notes;
+            const noteParts = [
+              r.notes ? `Kirim: ${r.notes}` : null,
+              recNote ? `Terima: ${recNote}` : null,
+            ].filter(Boolean);
+
+            return `${i + 1}. [${r.tx_date}] *${r.item_name}* — ${r.quantity} ${r.category_unit} → *${branch}* | Target: ${targetLabel} | ${statusText}${noteParts.length > 0 ? ` • ${noteParts.join(' / ')}` : ''}`;
           })
           .join('\n');
 

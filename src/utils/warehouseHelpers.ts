@@ -1,9 +1,15 @@
 import type {
+  WarehouseBranchStaffOption,
   WarehouseImportPreviewRow,
   WarehouseMasterItem,
+  WarehouseTargetRole,
   WarehouseTransactionRow,
 } from '@/types/warehouse';
-import { WAREHOUSE_EDIT_WINDOW_DAYS, WAREHOUSE_ITEM_CATEGORIES } from '@/types/warehouse';
+import {
+  WAREHOUSE_EDIT_WINDOW_DAYS,
+  WAREHOUSE_ITEM_CATEGORIES,
+  WAREHOUSE_TARGET_ROLE_LABELS,
+} from '@/types/warehouse';
 
 const ID_MONTHS_SHORT = [
   'Jan',
@@ -502,4 +508,181 @@ export async function downloadMasterItemsTemplate(format: 'xlsx' | 'csv' = 'xlsx
   a.download = 'Template_Master_Barang_Gudang_LP88.xlsx';
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Distribution Target & Branch Receipt Helpers (Null-Safe Backward Compat)   */
+/* -------------------------------------------------------------------------- */
+
+export function normalizeWarehouseTargetRole(raw?: string | null): WarehouseTargetRole {
+  const upper = String(raw || '')
+    .trim()
+    .toUpperCase();
+  if (upper === 'KASIR' || upper === 'SETRIKA' || upper === 'ALL') {
+    return upper;
+  }
+  return 'ALL';
+}
+
+export function formatWarehouseRoleLabel(role?: string | null): string {
+  const r = String(role || '')
+    .trim()
+    .toLowerCase();
+  if (r === 'kasir') return 'Kasir';
+  if (r === 'setrika' || r === 'operator') return 'Bagian Setrika';
+  if (r === 'manager' || r === 'kepala_cabang') return 'Manager';
+  if (r === 'owner' || r === 'laundry_owner') return 'Owner';
+  if (r === 'delivery') return 'Delivery';
+  return r ? r.charAt(0).toUpperCase() + r.slice(1) : '-';
+}
+
+/**
+ * Filters active branch staff bound to targetStoreId according to existing app_role & can_iron flags:
+ * - KASIR: app_role === 'kasir'
+ * - SETRIKA: app_role in ('setrika', 'operator') OR (app_role === 'kasir' && can_iron === true)
+ * - ALL: all active Kasir & Setrika/Operator staff in targetStoreId
+ */
+export function filterBranchStaffByTargetRole(
+  staffList: WarehouseBranchStaffOption[],
+  targetStoreId: string | null | undefined,
+  targetRole: WarehouseTargetRole
+): WarehouseBranchStaffOption[] {
+  if (!targetStoreId) return [];
+  return staffList
+    .filter((u) => {
+      if (u.is_active === false) return false;
+      if (u.store_id !== targetStoreId) return false;
+      const role = String(u.app_role || '').toLowerCase();
+      const isKasir = role === 'kasir';
+      const isSetrika = role === 'setrika' || role === 'operator' || (isKasir && Boolean(u.can_iron));
+      if (targetRole === 'KASIR') return isKasir;
+      if (targetRole === 'SETRIKA') return isSetrika;
+      return isKasir || isSetrika;
+    })
+    .sort((a, b) => (a.full_name || '').localeCompare(b.full_name || ''));
+}
+
+/**
+ * Formats distribution target label cleanly for both new and legacy rows.
+ * Examples:
+ * - "Kasir • Fenti"
+ * - "Bagian Setrika"
+ * - "Semua Staf Cabang"
+ */
+export function formatWarehouseTargetSummary(
+  tx: Pick<
+    WarehouseTransactionRow,
+    'target_role' | 'target_user_name' | 'receiver_name' | 'status' | 'received_by_name'
+  >
+): string {
+  const roleKey = normalizeWarehouseTargetRole(tx.target_role);
+  const roleLabel = WAREHOUSE_TARGET_ROLE_LABELS[roleKey];
+  const explicitTargetName = (tx.target_user_name || '').trim();
+
+  if (explicitTargetName) {
+    return roleKey === 'ALL'
+      ? `Semua Staf Cabang • ${explicitTargetName}`
+      : `${roleLabel} • ${explicitTargetName}`;
+  }
+
+  // Legacy SHIPPED rows that used old free-text receiver_name as intended recipient
+  const legacyReceiver = (tx.receiver_name || '').trim();
+  if (
+    !tx.target_role &&
+    legacyReceiver &&
+    tx.status === 'SHIPPED'
+  ) {
+    return legacyReceiver;
+  }
+
+  return roleLabel;
+}
+
+/**
+ * Resolves actual receiver details for RECEIVED rows with full legacy fallback
+ * (falls back to old receiver_name if received_by_name is NULL).
+ */
+export function resolveWarehouseActualReceiver(
+  tx: Pick<
+    WarehouseTransactionRow,
+    | 'status'
+    | 'target_role'
+    | 'target_user_id'
+    | 'target_user_name'
+    | 'received_by_user_id'
+    | 'received_by'
+    | 'received_by_name'
+    | 'received_by_role'
+    | 'receiver_name'
+    | 'received_note'
+    | 'receive_notes'
+  >
+): {
+  receiverName: string | null;
+  receiverRoleLabel: string | null;
+  receivedNote: string | null;
+  isDifferentFromTarget: boolean;
+} {
+  const note = (tx.received_note || tx.receive_notes || '').trim() || null;
+  if (tx.status !== 'RECEIVED') {
+    return {
+      receiverName: null,
+      receiverRoleLabel: null,
+      receivedNote: note,
+      isDifferentFromTarget: false,
+    };
+  }
+
+  const receiverName =
+    (tx.received_by_name || '').trim() || (tx.receiver_name || '').trim() || null;
+  const receiverRoleRaw = (tx.received_by_role || '').trim().toLowerCase();
+  const receiverRoleLabel = receiverRoleRaw ? formatWarehouseRoleLabel(receiverRoleRaw) : null;
+
+  let isDifferentFromTarget = false;
+  const actualUserId = tx.received_by_user_id || tx.received_by || null;
+
+  if (tx.target_user_id && actualUserId && tx.target_user_id !== actualUserId) {
+    isDifferentFromTarget = true;
+  } else if (tx.target_role === 'KASIR' && receiverRoleRaw && receiverRoleRaw !== 'kasir') {
+    isDifferentFromTarget = true;
+  } else if (
+    tx.target_role === 'SETRIKA' &&
+    receiverRoleRaw &&
+    receiverRoleRaw !== 'setrika' &&
+    receiverRoleRaw !== 'operator'
+  ) {
+    isDifferentFromTarget = true;
+  }
+
+  return {
+    receiverName,
+    receiverRoleLabel,
+    receivedNote: note,
+    isDifferentFromTarget,
+  };
+}
+
+/**
+ * Evaluates whether a SHIPPED distribution should display a visual highlight badge
+ * for the currently logged-in branch staff member.
+ */
+export function evaluateShipmentTargetHighlight(
+  tx: Pick<WarehouseTransactionRow, 'target_role' | 'target_user_id'>,
+  currentUser: { id?: string | null; appRole?: string | null; canIron?: boolean | null }
+): 'user' | 'division' | null {
+  if (tx.target_user_id && currentUser.id && tx.target_user_id === currentUser.id) {
+    return 'user';
+  }
+  const role = String(currentUser.appRole || '').toLowerCase();
+  const targetRole = normalizeWarehouseTargetRole(tx.target_role);
+  if (targetRole === 'KASIR' && role === 'kasir') {
+    return 'division';
+  }
+  if (
+    targetRole === 'SETRIKA' &&
+    (role === 'setrika' || role === 'operator' || Boolean(currentUser.canIron))
+  ) {
+    return 'division';
+  }
+  return null;
 }

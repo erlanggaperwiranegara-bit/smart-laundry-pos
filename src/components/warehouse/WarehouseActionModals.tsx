@@ -32,13 +32,19 @@ import {
 import {
   WAREHOUSE_AUDIT_ACTION_META,
   WAREHOUSE_EDIT_WINDOW_DAYS,
+  WAREHOUSE_TARGET_ROLE_OPTIONS,
   type WarehouseAuditLogRow,
+  type WarehouseBranchStaffOption,
+  type WarehouseTargetRole,
   type WarehouseTransactionRow,
 } from '@/types/warehouse';
 import {
+  filterBranchStaffByTargetRole,
   formatDateIndoShort,
   formatDateTimeIndoShort,
   formatQtyNumber,
+  formatWarehouseTargetSummary,
+  normalizeWarehouseTargetRole,
 } from '@/utils/warehouseHelpers';
 
 /* -------------------------------------------------------------------------- */
@@ -153,21 +159,26 @@ interface LimitedEditModalProps {
   onOpenChange: (open: boolean) => void;
   tx: WarehouseTransactionRow | null;
   branchOptions: Array<{ id: string; label: string }>;
+  branchStaff?: WarehouseBranchStaffOption[];
   onSuccess: () => void;
 }
+
+const ALL_STAFF_SELECT_VALUE = '__ALL_STAFF__';
 
 export const WarehouseLimitedEditModal: React.FC<LimitedEditModalProps> = ({
   open,
   onOpenChange,
   tx,
   branchOptions,
+  branchStaff = [],
   onSuccess,
 }) => {
   const [txDate, setTxDate] = useState('');
   const [qty, setQty] = useState('');
   const [targetStoreId, setTargetStoreId] = useState('');
   const [supplier, setSupplier] = useState('');
-  const [receiver, setReceiver] = useState('');
+  const [targetRole, setTargetRole] = useState<WarehouseTargetRole>('ALL');
+  const [targetUserId, setTargetUserId] = useState<string>('');
   const [notes, setNotes] = useState('');
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
@@ -178,7 +189,8 @@ export const WarehouseLimitedEditModal: React.FC<LimitedEditModalProps> = ({
       setQty(String(tx.quantity ?? ''));
       setTargetStoreId(tx.target_store_id || '');
       setSupplier(tx.supplier_or_source || '');
-      setReceiver(tx.receiver_name || '');
+      setTargetRole(normalizeWarehouseTargetRole(tx.target_role));
+      setTargetUserId(tx.target_user_id || '');
       setNotes(tx.notes || '');
       setReason('');
     }
@@ -187,7 +199,20 @@ export const WarehouseLimitedEditModal: React.FC<LimitedEditModalProps> = ({
   if (!tx) return null;
 
   const isOut = tx.journal_type === 'OUT';
+  const isShippedOut = isOut && tx.status === 'SHIPPED';
   const isIn = tx.journal_type === 'IN';
+
+  const eligibleStaff = filterBranchStaffByTargetRole(branchStaff, targetStoreId, targetRole);
+
+  const handleBranchChange = (nextStoreId: string) => {
+    setTargetStoreId(nextStoreId);
+    setTargetUserId('');
+  };
+
+  const handleTargetRoleChange = (nextRole: WarehouseTargetRole) => {
+    setTargetRole(nextRole);
+    setTargetUserId('');
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -203,13 +228,14 @@ export const WarehouseLimitedEditModal: React.FC<LimitedEditModalProps> = ({
 
     setSaving(true);
     try {
-      const { error } = await (supabase as any).rpc('warehouse_edit_transaction_owner', {
+      const { error } = await (supabase as any).rpc('warehouse_edit_transaction_owner_v2', {
         p_tx_id: tx.id,
         p_tx_date: txDate,
         p_quantity: numQty,
         p_target_store_id: isOut ? targetStoreId || null : null,
         p_supplier: isIn ? supplier.trim() || null : null,
-        p_receiver_name: isOut ? receiver.trim() || null : null,
+        p_target_role: isShippedOut ? targetRole : null,
+        p_target_user_id: isShippedOut ? targetUserId || null : null,
         p_notes: notes.trim() || null,
         p_reason: reason.trim(),
         p_edit_window_days: WAREHOUSE_EDIT_WINDOW_DAYS,
@@ -271,10 +297,10 @@ export const WarehouseLimitedEditModal: React.FC<LimitedEditModalProps> = ({
           </div>
 
           {isOut && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-3">
               <div className="space-y-1">
                 <Label className="text-xs font-bold">Cabang Tujuan</Label>
-                <Select value={targetStoreId} onValueChange={setTargetStoreId}>
+                <Select value={targetStoreId} onValueChange={handleBranchChange}>
                   <SelectTrigger className="h-11">
                     <SelectValue placeholder="Pilih cabang tujuan..." />
                   </SelectTrigger>
@@ -287,14 +313,59 @@ export const WarehouseLimitedEditModal: React.FC<LimitedEditModalProps> = ({
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
-                <Label className="text-xs font-bold">Penerima (Opsional)</Label>
-                <Input
-                  value={receiver}
-                  onChange={(e) => setReceiver(e.target.value)}
-                  className="h-11"
-                />
-              </div>
+
+              {isShippedOut && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-bold">Target Penerima / Divisi</Label>
+                    <Select
+                      value={targetRole}
+                      onValueChange={(v) => handleTargetRoleChange(v as WarehouseTargetRole)}
+                    >
+                      <SelectTrigger className="h-11">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {WAREHOUSE_TARGET_ROLE_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-bold">Ditujukan ke Staf (Opsional)</Label>
+                    <Select
+                      disabled={!targetStoreId}
+                      value={targetUserId || ALL_STAFF_SELECT_VALUE}
+                      onValueChange={(v) =>
+                        setTargetUserId(v === ALL_STAFF_SELECT_VALUE ? '' : v)
+                      }
+                    >
+                      <SelectTrigger className="h-11">
+                        <SelectValue
+                          placeholder={
+                            targetStoreId
+                              ? 'Semua staf sesuai divisi'
+                              : 'Pilih cabang tujuan dulu'
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL_STAFF_SELECT_VALUE}>
+                          Semua staf sesuai divisi
+                        </SelectItem>
+                        {eligibleStaff.map((s) => (
+                          <SelectItem key={s.id} value={s.id}>
+                            {s.full_name} ({s.app_role === 'kasir' && s.can_iron ? 'Kasir • Setrika' : s.app_role === 'kasir' ? 'Kasir' : 'Bagian Setrika'})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -379,15 +450,16 @@ export const WarehouseConfirmReceiptModal: React.FC<ConfirmReceiptModalProps> = 
   if (!tx) return null;
 
   const handleConfirm = async () => {
+    if (saving) return;
     setSaving(true);
     try {
-      const { error } = await (supabase as any).rpc('warehouse_confirm_receipt', {
+      const { error } = await (supabase as any).rpc('confirm_warehouse_distribution', {
         p_tx_id: tx.id,
-        p_receive_notes: receiveNotes.trim() || null,
+        p_received_note: receiveNotes.trim() || null,
       });
       if (error) throw error;
       toast.success(
-        `Penerimaan "${tx.item_name}" (${formatQtyNumber(tx.quantity)} ${tx.unit_snapshot || tx.category_unit}) di ${branchLabel} berhasil dikonfirmasi!`
+        `Penerimaan "${tx.item_name}" (${formatQtyNumber(Math.abs(Number(tx.quantity || 0)))} ${tx.unit_snapshot || tx.category_unit}) di ${branchLabel} berhasil dikonfirmasi!`
       );
       onOpenChange(false);
       onSuccess();
@@ -399,7 +471,7 @@ export const WarehouseConfirmReceiptModal: React.FC<ConfirmReceiptModalProps> = 
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-emerald-800">
@@ -417,28 +489,33 @@ export const WarehouseConfirmReceiptModal: React.FC<ConfirmReceiptModalProps> = 
             <p className="text-xs text-emerald-900">
               Jumlah Dikirim:{' '}
               <b>
-                {formatQtyNumber(tx.quantity)} {tx.unit_snapshot || tx.category_unit}
+                {formatQtyNumber(Math.abs(Number(tx.quantity || 0)))}{' '}
+                {tx.unit_snapshot || tx.category_unit}
               </b>
             </p>
-            <p className="text-[11px] text-emerald-800">
-              Nama penerima dan jam terima akan tercatat otomatis dari akun Anda &amp; waktu server.
+            <p className="text-xs text-emerald-900">
+              Target Penerima: <b>{formatWarehouseTargetSummary(tx)}</b>
+            </p>
+            <p className="text-[11px] text-emerald-800 pt-1">
+              Pastikan jumlah &amp; kondisi fisik barang sudah sesuai. Nama, role, dan waktu terima akan tercatat otomatis dari akun Anda &amp; waktu server.
             </p>
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-xs font-bold">Catatan Penerimaan / Selisih Fisik (Opsional)</Label>
+            <Label className="text-xs font-bold">Catatan Penerimaan (Opsional)</Label>
             <Textarea
               rows={2}
               value={receiveNotes}
               onChange={(e) => setReceiveNotes(e.target.value)}
-              placeholder="Kosongkan jika fisik lengkap & sesuai. Tulis catatan jika ada selisih atau kemasan rusak."
+              placeholder="Contoh: Dus lengkap sesuai / 1 botol sedikit bocor..."
               className="text-sm"
+              disabled={saving}
             />
           </div>
         </div>
 
         <DialogFooter className="gap-2">
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+          <Button type="button" variant="outline" disabled={saving} onClick={() => onOpenChange(false)}>
             Batal
           </Button>
           <Button
@@ -447,7 +524,7 @@ export const WarehouseConfirmReceiptModal: React.FC<ConfirmReceiptModalProps> = 
             onClick={() => void handleConfirm()}
             className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
           >
-            {saving ? 'Menyimpan...' : 'Konfirmasi Diterima'}
+            {saving ? 'Menyimpan Konfirmasi...' : 'Accept / Konfirmasi Diterima'}
           </Button>
         </DialogFooter>
       </DialogContent>

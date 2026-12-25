@@ -61,17 +61,23 @@ import {
 } from '@/types/laundryPro88';
 import {
   WAREHOUSE_STATUS_META,
+  WAREHOUSE_TARGET_ROLE_OPTIONS,
   type WarehouseAuditLogRow,
+  type WarehouseBranchStaffOption,
   type WarehouseMasterItem,
+  type WarehouseTargetRole,
   type WarehouseTransactionRow,
 } from '@/types/warehouse';
 import {
   canOwnerEditWarehouseTx,
   computeWarehouseKpiMetrics,
+  filterBranchStaffByTargetRole,
   formatDateIndoShort,
   formatDateTimeIndoShort,
   formatQtyNumber,
+  formatWarehouseTargetSummary,
   isMasterItemLowStock,
+  resolveWarehouseActualReceiver,
 } from '@/utils/warehouseHelpers';
 import { WarehouseItemCombobox } from '@/components/warehouse/WarehouseItemCombobox';
 import { MasterItemsTab } from '@/components/warehouse/MasterItemsTab';
@@ -137,7 +143,8 @@ export const WarehousePage: React.FC = () => {
   const [outBranchId, setOutBranchId] = useState<string>('');
   const [outItemId, setOutItemId] = useState('');
   const [outQty, setOutQty] = useState('');
-  const [outReceiver, setOutReceiver] = useState('');
+  const [outTargetRole, setOutTargetRole] = useState<WarehouseTargetRole>('ALL');
+  const [outTargetUserId, setOutTargetUserId] = useState<string>('');
   const [outNotes, setOutNotes] = useState('');
   const [savingOut, setSavingOut] = useState(false);
   const outNotesRef = useRef<HTMLTextAreaElement>(null);
@@ -250,7 +257,34 @@ export const WarehousePage: React.FC = () => {
     },
   });
 
-  // 3. Fetch Warehouse Audit Logs (on demand when modal opens)
+  // 3. Fetch Active Branch Staff for dynamic "Ditujukan ke Staf (Opsional)" dropdown
+  const { data: branchStaffList = [] } = useQuery({
+    queryKey: ['warehouse-branch-staff'],
+    queryFn: async (): Promise<WarehouseBranchStaffOption[]> => {
+      const { data, error } = await (supabase as any)
+        .from('users')
+        .select('id, full_name, email, app_role, can_iron, store_id, is_active')
+        .eq('is_active', true)
+        .order('full_name', { ascending: true });
+      if (error) return [];
+      return ((data || []) as any[]).map((u) => ({
+        id: u.id,
+        full_name: u.full_name || u.email || 'Staf',
+        email: u.email,
+        app_role: u.app_role || 'kasir',
+        can_iron: Boolean(u.can_iron),
+        store_id: u.store_id || null,
+        is_active: u.is_active !== false,
+      }));
+    },
+  });
+
+  const eligibleOutStaff = useMemo(
+    () => filterBranchStaffByTargetRole(branchStaffList, outBranchId, outTargetRole),
+    [branchStaffList, outBranchId, outTargetRole]
+  );
+
+  // 4. Fetch Warehouse Audit Logs (on demand when modal opens)
   const {
     data: auditLogs = [],
     isLoading: loadingAudit,
@@ -450,12 +484,13 @@ export const WarehousePage: React.FC = () => {
 
     setSavingOut(true);
     try {
-      const { error } = await (supabase as any).rpc('warehouse_record_stock_out', {
+      const { error } = await (supabase as any).rpc('warehouse_record_stock_out_v2', {
         p_master_item_id: outItemId,
         p_target_store_id: outBranchId,
         p_tx_date: outDate,
         p_quantity: qty,
-        p_receiver_name: outReceiver.trim() || null,
+        p_target_role: outTargetRole,
+        p_target_user_id: outTargetUserId || null,
         p_notes: outNotes.trim() || null,
       });
       if (error) throw error;
@@ -466,7 +501,8 @@ export const WarehousePage: React.FC = () => {
       setOutBranchId('');
       setOutItemId('');
       setOutQty('');
-      setOutReceiver('');
+      setOutTargetRole('ALL');
+      setOutTargetUserId('');
       setOutNotes('');
       if (outNotesRef.current) outNotesRef.current.style.height = '46px';
       refreshAll();
@@ -1091,7 +1127,13 @@ export const WarehousePage: React.FC = () => {
 
                   <div className="md:col-span-3 space-y-1">
                     <Label className="text-xs font-bold">Cabang Tujuan *</Label>
-                    <Select value={outBranchId} onValueChange={setOutBranchId}>
+                    <Select
+                      value={outBranchId}
+                      onValueChange={(nextStoreId) => {
+                        setOutBranchId(nextStoreId);
+                        setOutTargetUserId('');
+                      }}
+                    >
                       <SelectTrigger className="h-11 font-bold bg-white">
                         <SelectValue placeholder="Pilih Cabang Tujuan..." />
                       </SelectTrigger>
@@ -1153,18 +1195,65 @@ export const WarehousePage: React.FC = () => {
                   </div>
 
                   <div className="md:col-span-3 space-y-1">
-                    <Label className="text-xs font-bold">
-                      Penerima di Cabang <span className="font-normal text-slate-500">(Opsional)</span>
-                    </Label>
-                    <Input
-                      value={outReceiver}
-                      onChange={(e) => setOutReceiver(e.target.value)}
-                      placeholder="Otomatis saat konfirmasi terima"
-                      className="h-11"
-                    />
+                    <Label className="text-xs font-bold">Target Penerima / Divisi</Label>
+                    <Select
+                      value={outTargetRole}
+                      onValueChange={(v) => {
+                        setOutTargetRole(v as WarehouseTargetRole);
+                        setOutTargetUserId('');
+                      }}
+                    >
+                      <SelectTrigger className="h-11 font-semibold bg-white">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {WAREHOUSE_TARGET_ROLE_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   </div>
 
                   <div className="md:col-span-4 space-y-1">
+                    <Label className="text-xs font-bold">
+                      Ditujukan ke Staf <span className="font-normal text-slate-500">(Opsional)</span>
+                    </Label>
+                    <Select
+                      disabled={!outBranchId}
+                      value={outTargetUserId || '__ALL_STAFF__'}
+                      onValueChange={(v) => setOutTargetUserId(v === '__ALL_STAFF__' ? '' : v)}
+                    >
+                      <SelectTrigger className="h-11 bg-white disabled:bg-slate-100">
+                        <SelectValue
+                          placeholder={
+                            outBranchId
+                              ? 'Semua staf sesuai divisi'
+                              : 'Pilih cabang tujuan dulu'
+                          }
+                        />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__ALL_STAFF__">
+                          {outBranchId ? 'Semua staf sesuai divisi' : 'Pilih cabang tujuan dulu'}
+                        </SelectItem>
+                        {eligibleOutStaff.map((st) => (
+                          <SelectItem key={st.id} value={st.id}>
+                            {st.full_name} (
+                            {st.app_role === 'kasir' && st.can_iron
+                              ? 'Kasir • Setrika'
+                              : st.app_role === 'kasir'
+                                ? 'Kasir'
+                                : 'Bagian Setrika'}
+                            )
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="md:col-span-12 space-y-1">
                     <Label className="text-xs font-bold">Catatan Pengiriman (Opsional)</Label>
                     <Textarea
                       ref={outNotesRef}
@@ -1304,25 +1393,45 @@ export const WarehousePage: React.FC = () => {
                                 </p>
                               )}
                             </TableCell>
-                            <TableCell className="text-xs text-slate-700 max-w-[240px]">
-                              <p className="font-semibold">
-                                {row.received_by_name
-                                  ? `Diterima: ${row.received_by_name}`
-                                  : row.receiver_name
-                                    ? `Ditujukan: ${row.receiver_name}`
-                                    : '-'}
-                              </p>
-                              {row.notes && <p className="text-slate-500">{row.notes}</p>}
-                              {row.receive_notes && (
-                                <p className="text-[11px] text-emerald-800 font-semibold mt-0.5">
-                                  Catatan terima: &ldquo;{row.receive_notes}&rdquo;
-                                </p>
-                              )}
-                              {isVoided && row.void_reason && (
-                                <p className="text-[11px] font-bold text-rose-700 mt-0.5">
-                                  Void: &ldquo;{row.void_reason}&rdquo; ({row.voided_by_name})
-                                </p>
-                              )}
+                            <TableCell className="text-xs text-slate-700 max-w-[280px] space-y-0.5">
+                              {(() => {
+                                const targetLabel = formatWarehouseTargetSummary(row);
+                                const actual = resolveWarehouseActualReceiver(row);
+                                return (
+                                  <>
+                                    <p className="font-semibold text-slate-800">
+                                      Target: <span className="font-bold">{targetLabel}</span>
+                                    </p>
+                                    {row.status === 'RECEIVED' && actual.receiverName && (
+                                      <p className="font-bold text-emerald-800">
+                                        Diterima: {actual.receiverName}
+                                        {actual.receiverRoleLabel ? ` • ${actual.receiverRoleLabel}` : ''}
+                                      </p>
+                                    )}
+                                    {row.status === 'RECEIVED' && actual.isDifferentFromTarget && (
+                                      <Badge
+                                        variant="outline"
+                                        className="text-[10px] font-semibold border-amber-300 bg-amber-50 text-amber-900 px-1.5 py-0"
+                                      >
+                                        Diterima staf/divisi lain
+                                      </Badge>
+                                    )}
+                                    {row.notes && (
+                                      <p className="text-slate-500">Kirim: {row.notes}</p>
+                                    )}
+                                    {actual.receivedNote && (
+                                      <p className="text-[11px] text-emerald-800 font-semibold">
+                                        Terima: &ldquo;{actual.receivedNote}&rdquo;
+                                      </p>
+                                    )}
+                                    {isVoided && row.void_reason && (
+                                      <p className="text-[11px] font-bold text-rose-700">
+                                        Void: &ldquo;{row.void_reason}&rdquo; ({row.voided_by_name})
+                                      </p>
+                                    )}
+                                  </>
+                                );
+                              })()}
                             </TableCell>
                             <TableCell className="text-right whitespace-nowrap">
                               {!isVoided && (
@@ -1703,6 +1812,7 @@ export const WarehousePage: React.FC = () => {
         onOpenChange={(o) => !o && setEditTarget(null)}
         tx={editTarget}
         branchOptions={activeBranches.map((b) => ({ id: b.id, label: b.label }))}
+        branchStaff={branchStaffList}
         onSuccess={refreshAll}
       />
 

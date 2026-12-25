@@ -56,6 +56,7 @@ import {
   isOrderDirectSetrika,
   isOrderNonIroningSetrika,
 } from '@/utils/orderRouting';
+import { BranchIncomingShipmentsCard } from '@/components/warehouse/BranchIncomingShipmentsCard';
 
 type MainTab = 'queue' | 'achievements';
 type AchievementFilter = 'today' | 'month' | 'custom';
@@ -532,6 +533,9 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
           </div>
         </CardContent>
       </Card>
+
+      {/* Pending incoming warehouse shipments for this branch (auto-hides when 0) */}
+      <BranchIncomingShipmentsCard compact />
 
       {/* ONLY 2 MAIN TABS (Mobile-First Big Touch Buttons) */}
       <div className="grid grid-cols-2 gap-2.5">
