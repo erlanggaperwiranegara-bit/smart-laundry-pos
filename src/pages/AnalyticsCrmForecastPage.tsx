@@ -126,13 +126,19 @@ async function fetchOrdersPaginated(sinceIso: string): Promise<LaundryOrder88[]>
     const { data, error } = await supabase
       .from('orders')
       .select(
-        'id, store_id, customer_id, customer_name, customer_phone, order_code, order_date, created_at, total_amount, execution_status, payment_status, is_delivery, order_items(id, service_name, quantity, subtotal, is_addon, skip_washer, skip_iron)'
+        'id, store_id, customer_id, customer_name, customer_phone, order_code, order_date, created_at, total_amount, execution_status, payment_status, is_delivery, order_items(id, service_name, quantity, line_total, service_price, is_addon, skip_washer, skip_iron)'
       )
       .gte('order_date', sinceIso)
       .order('order_date', { ascending: false })
       .range(from, to);
     if (error) throw error;
-    const batch = (data || []) as unknown as LaundryOrder88[];
+    const batch = ((data || []) as any[]).map((o) => ({
+      ...o,
+      order_items: (o.order_items || []).map((it: any) => ({
+        ...it,
+        subtotal: Number(it.line_total ?? it.subtotal ?? 0),
+      })),
+    })) as unknown as LaundryOrder88[];
     all.push(...batch);
     if (batch.length < pageSize) break;
   }
@@ -239,10 +245,10 @@ export const AnalyticsCrmForecastPage: React.FC = () => {
     queryFn: async () => {
       const { data, error } = await (supabase as any)
         .from('fixed_expense_templates')
-        .select('id, store_id, default_amount, is_active')
+        .select('id, store_id, amount, is_active')
         .eq('is_active', true);
       if (error) return [];
-      return (data || []) as Array<{ id: string; store_id: string | null; default_amount: number }>;
+      return (data || []) as Array<{ id: string; store_id: string | null; amount: number }>;
     },
   });
 
@@ -252,7 +258,7 @@ export const AnalyticsCrmForecastPage: React.FC = () => {
       const monthStart = `${currentMonthKey}-01`;
       const { data, error } = await (supabase as any)
         .from('expenses')
-        .select('store_id, amount, category, expense_type, status, description')
+        .select('store_id, amount, category, expense_group, status, description')
         .neq('status', 'VOIDED')
         .gte('expense_date', monthStart);
       if (error) return [];
@@ -260,7 +266,7 @@ export const AnalyticsCrmForecastPage: React.FC = () => {
         store_id: string | null;
         amount: number;
         category: string;
-        expense_type?: string | null;
+        expense_group?: string | null;
         description?: string | null;
       }>;
     },
@@ -364,17 +370,17 @@ export const AnalyticsCrmForecastPage: React.FC = () => {
     const isAll = selectedStoreId === 'ALL';
     const fixedCost = fixedTemplates
       .filter((t) => isAll || !t.store_id || t.store_id === selectedStoreId)
-      .reduce((s, t) => s + Number(t.default_amount || 0), 0);
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
 
     const opexCost = currentMonthExpenses
       .filter((e) => {
         if (!isAll && e.store_id !== selectedStoreId) return false;
         const cat = String(e.category || '').toLowerCase();
-        const type = String(e.expense_type || '').toUpperCase();
+        const group = String(e.expense_group || '').toUpperCase();
         const desc = String(e.description || '').toUpperCase();
-        if (type === 'WAREHOUSE_PURCHASE') return false;
+        if (group === 'WAREHOUSE_PURCHASE') return false;
         if (cat === 'kasbon' || desc.startsWith('[KASBON]')) return false;
-        if (type === 'FIXED_COST') return false; // already represented in fixedTemplates if set
+        if (group === 'FIXED_COST') return false; // already represented in fixedTemplates if set
         return true;
       })
       .reduce((s, e) => s + Number(e.amount || 0), 0);

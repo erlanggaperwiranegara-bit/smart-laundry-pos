@@ -68,7 +68,7 @@ export function computeServiceParetoRanking(
       };
       existing.orderIds.add(order.id);
       existing.totalQty += Number(item.quantity || 1);
-      existing.totalRevenue += Number(item.subtotal || 0);
+      existing.totalRevenue += Number((item as any).line_total ?? item.subtotal ?? 0);
       map.set(key, existing);
     }
   }
@@ -200,7 +200,7 @@ export function computeUpsellMetrics(orders: LaundryOrder88[]): UpsellMetrics {
 
     for (const item of o.order_items || []) {
       const name = (item.service_name || '').toLowerCase();
-      const sub = Number(item.subtotal || 0);
+      const sub = Number((item as any).line_total ?? item.subtotal ?? 0);
       if (name.includes('express') || name.includes('ekspres') || name.includes('kilat')) {
         hasExpress = true;
         expressRevenue += sub;
