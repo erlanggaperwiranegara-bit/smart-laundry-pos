@@ -163,6 +163,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
           .select('*')
           .eq('store_id', storeId)
           .eq('staff_id', staffId)
+          .eq('is_voided', false)
           .order('completed_at', { ascending: false });
         if (error) return [];
         return (data || []) as IroningProductivityLog88[];

@@ -138,6 +138,7 @@ export const IroningProductivityReport: React.FC<IroningProductivityReportProps>
           .from('ironing_productivity_logs')
           .select('*')
           .in('store_id', targetStoreIds)
+          .eq('is_voided', false)
           .order('completed_at', { ascending: false });
         if (error) return [];
         return (data || []) as IroningProductivityLog88[];

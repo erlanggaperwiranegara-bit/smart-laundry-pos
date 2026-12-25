@@ -158,6 +158,7 @@ export const OwnerProductionCommissionTab: React.FC = () => {
       let q = (supabase as any)
         .from('ironing_productivity_logs')
         .select('*')
+        .eq('is_voided', false)
         .gte('completed_at', startIso)
         .lte('completed_at', endIso)
         .order('completed_at', { ascending: false });

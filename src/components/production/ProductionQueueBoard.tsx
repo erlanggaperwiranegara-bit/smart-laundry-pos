@@ -187,6 +187,8 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ['production-work-units'] });
+    queryClient.invalidateQueries({ queryKey: ['ironing-logs'] });
+    queryClient.invalidateQueries({ queryKey: ['owner-production-units'] });
     queryClient.invalidateQueries({ queryKey: ['orders'] });
     void refetchUnits();
     onChanged();
