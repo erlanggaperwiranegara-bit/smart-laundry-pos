@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Award,
@@ -167,6 +167,23 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
         }));
     },
   });
+
+  // Auto-refetch production units whenever active dryer_done/ironing order IDs change
+  const activeProductionOrderIdsKey = useMemo(
+    () =>
+      orders
+        .filter((o) => o.execution_status === 'dryer_done' || o.execution_status === 'ironing')
+        .map((o) => `${o.id}:${o.execution_status}`)
+        .sort()
+        .join('|'),
+    [orders]
+  );
+
+  useEffect(() => {
+    if (storeId && activeProductionOrderIdsKey) {
+      void refetchUnits();
+    }
+  }, [storeId, activeProductionOrderIdsKey, refetchUnits]);
 
   const invalidateAll = () => {
     queryClient.invalidateQueries({ queryKey: ['production-work-units'] });
@@ -492,6 +509,13 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
         </Card>
       )}
 
+      {/* Info Banner for Kasir without can_iron so they know how to claim or assign */}
+      {!canClaimUnits && canAssistAndReassign && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-950 font-medium">
+          Akun Kasir ini tidak mengaktifkan <b>Rangkap Setrika</b> (<code>can_iron = false</code>). Staf Setrika / Kasir Rangkap Setrika dapat langsung klik <b>Mulai Kerjakan</b> di akun mereka, atau Anda dapat membantu lewat tombol <b>Tugaskan Pekerja</b> / <b>Tandai Selesai a.n. Staf</b> di setiap slot keranjang di bawah ini.
+        </div>
+      )}
+
       {/* Filter Pills Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap gap-1.5">
@@ -712,6 +736,25 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
                               >
                                 <Play className="h-3.5 w-3.5 mr-1" />
                                 Mulai Kerjakan
+                              </Button>
+                            )}
+
+                            {isPending && !canClaimUnits && canAssistAndReassign && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId === unit.id}
+                                onClick={() => {
+                                  setReassignModal({ unit, order });
+                                  setReassignTargetStaffId(
+                                    branchIronStaff[0]?.id || RELEASE_TO_PENDING_VALUE
+                                  );
+                                }}
+                                className="h-10 px-3 text-xs font-extrabold border-indigo-300 text-indigo-900 bg-indigo-50 hover:bg-indigo-100 rounded-xl"
+                              >
+                                <UserCog className="h-3.5 w-3.5 mr-1" />
+                                Tugaskan Pekerja
                               </Button>
                             )}
 

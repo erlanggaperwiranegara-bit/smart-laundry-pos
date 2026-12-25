@@ -191,6 +191,7 @@ export const KasirHomeView: React.FC = () => {
         },
         () => {
           void queryClient.invalidateQueries({ queryKey: ['orders', 'kasir-home', storeId] });
+          void queryClient.invalidateQueries({ queryKey: ['production-work-units'] });
           void refetchOrders();
         }
       )
@@ -208,6 +209,7 @@ export const KasirHomeView: React.FC = () => {
   const refreshAll = () => {
     invalidateRevenue();
     queryClient.invalidateQueries({ queryKey: ['orders'] });
+    queryClient.invalidateQueries({ queryKey: ['production-work-units'] });
     void refetchOrders();
   };
 

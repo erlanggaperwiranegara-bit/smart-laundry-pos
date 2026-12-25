@@ -134,6 +134,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
         },
         () => {
           void queryClient.invalidateQueries({ queryKey: ['orders', 'setrika-home', storeId] });
+          void queryClient.invalidateQueries({ queryKey: ['production-work-units'] });
           void refetchOrders();
         }
       )
@@ -176,6 +177,7 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
   const refreshAll = () => {
     queryClient.invalidateQueries({ queryKey: ['orders'] });
     queryClient.invalidateQueries({ queryKey: ['ironing-logs'] });
+    queryClient.invalidateQueries({ queryKey: ['production-work-units'] });
     void refetchOrders();
     void refetchLogs();
   };
