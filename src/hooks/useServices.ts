@@ -25,6 +25,9 @@ export interface ServiceData {
   skip_iron?: boolean | null;
   is_addon?: boolean | null;
   kasir_does_ironing?: boolean | null;
+  commission_type?: 'NONE' | 'FIXED' | 'PERCENTAGE' | null;
+  commission_value?: number | null;
+  generate_production_unit?: boolean | null;
   unit_price?: number;
   kilo_price?: number;
   supports_unit: boolean;
@@ -52,6 +55,9 @@ export interface ServiceFormData {
   skip_iron?: boolean | null;
   is_addon?: boolean | null;
   kasir_does_ironing?: boolean | null;
+  commission_type?: 'NONE' | 'FIXED' | 'PERCENTAGE' | null;
+  commission_value?: number | null;
+  generate_production_unit?: boolean | null;
   unit_price?: number;
   kilo_price?: number;
   supports_unit: boolean;

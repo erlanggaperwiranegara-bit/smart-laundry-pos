@@ -57,6 +57,7 @@ import {
   isOrderNonIroningSetrika,
 } from '@/utils/orderRouting';
 import { BranchIncomingShipmentsCard } from '@/components/warehouse/BranchIncomingShipmentsCard';
+import { ProductionQueueBoard } from '@/components/production/ProductionQueueBoard';
 
 type MainTab = 'queue' | 'achievements';
 type AchievementFilter = 'today' | 'month' | 'custom';
@@ -584,8 +585,21 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
         </button>
       </div>
 
-      {/* TAB 1: ANTREAN SETRIKA (NO prices, NO payment status, NO phone/WA!) */}
+      {/* TAB 1: ANTREAN PRODUKSI PER KERANJANG/UNIT (NO prices, NO payment status, NO phone/WA, NO Rp!) */}
       {activeTab === 'queue' && (
+        <ProductionQueueBoard
+          orders={orders}
+          legacyLogs={myLogs}
+          canAssistAndReassign={
+            appRole === 'owner' || appRole === 'manager' || appRole === 'kepala_cabang'
+          }
+          showPersonalCard
+          onChanged={refreshAll}
+        />
+      )}
+
+      {/* Legacy fallback kept unreachable */}
+      {false && activeTab === 'queue' && (
         <div className="space-y-3">
           {queueOrders.length === 0 ? (
             <Card className="rounded-2xl border-dashed">

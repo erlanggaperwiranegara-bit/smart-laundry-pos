@@ -47,6 +47,7 @@ import { QuickPickupModal } from '@/components/kasir/QuickPickupModal';
 import { KasirExpenseModal } from '@/components/kasir/KasirExpenseModal';
 import { PrinterSettingsModal } from '@/components/thermal/PrinterSettingsModal';
 import { BranchIncomingShipmentsCard } from '@/components/warehouse/BranchIncomingShipmentsCard';
+import { ProductionQueueBoard } from '@/components/production/ProductionQueueBoard';
 import { useThermalPrinter } from '@/contexts/ThermalPrinterContext';
 import {
   FinishDryerModal,
@@ -978,8 +979,20 @@ export const KasirHomeView: React.FC = () => {
             </div>
           )}
 
+          {/* Per-Unit Claim & Assisted Close Panel for Antrean Setrika / Sedang Disetrika */}
+          {!isSearching &&
+            !showCompletedToday &&
+            (activeTab === 'ironing_queue' || activeTab === 'ironing_progress') && (
+              <ProductionQueueBoard
+                orders={orders}
+                canAssistAndReassign
+                showPersonalCard={false}
+                onChanged={refreshAll}
+              />
+            )}
+
           {/* Order Cards List */}
-          {displayedOrders.length === 0 ? (
+          {!isSearching && !showCompletedToday && activeTab === 'ironing_queue' ? null : displayedOrders.length === 0 ? (
             <div className="rounded-xl border border-dashed py-12 text-center text-base text-slate-500">
               Tidak ada order di daftar ini saat ini.
             </div>
@@ -1122,6 +1135,14 @@ export const KasirHomeView: React.FC = () => {
                             ✓ WA Terkirim{order.ironing_wa_sent_at ? ` • ${formatTimeID(order.ironing_wa_sent_at)}` : ''}
                           </Badge>
                         )}
+                      </div>
+                    )}
+
+                    {/* Internal pcs mismatch warning (NEVER included in customer WA text!) */}
+                    {order.mismatch_stage === 'ironing' && order.mismatch_note && (
+                      <div className="rounded-xl border-2 border-red-400 bg-red-50 p-3 text-xs sm:text-sm text-red-900 font-bold flex items-center gap-2">
+                        <AlertTriangle className="h-4 w-4 text-red-600 shrink-0" />
+                        <span>PERINGATAN INTERNAL: {order.mismatch_note}</span>
                       </div>
                     )}
 

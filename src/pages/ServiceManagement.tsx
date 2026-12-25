@@ -40,6 +40,10 @@ import {
   normalizeCategoryKey,
   resolveDynamicServiceCategoryName,
 } from '@/utils/serviceCategories';
+import {
+  SERVICE_COMMISSION_TYPE_OPTIONS,
+  type ServiceCommissionType,
+} from '@/types/productionUnits';
 import { cn } from '@/lib/utils';
 
 interface ServiceFormData {
@@ -53,6 +57,9 @@ interface ServiceFormData {
   skip_iron: boolean;
   is_addon: boolean;
   kasir_does_ironing: boolean;
+  commission_type: ServiceCommissionType;
+  commission_value: number;
+  generate_production_unit: boolean;
   unit_price: number;
   kilo_price: number;
   supports_unit: boolean;
@@ -72,6 +79,9 @@ const initialFormData: ServiceFormData = {
   skip_iron: false,
   is_addon: false,
   kasir_does_ironing: false,
+  commission_type: 'NONE',
+  commission_value: 0,
+  generate_production_unit: true,
   unit_price: 0,
   kilo_price: 0,
   supports_unit: true,
@@ -313,8 +323,9 @@ const ServiceManagement = () => {
       const effectiveSkipProduction = effectiveSkipWasher && effectiveSkipIron;
       const excludeIroning = effectiveSkipProduction || effectiveSkipIron || Boolean(formData.is_addon);
 
+      const { commission_type: _ct, commission_value: _cv, generate_production_unit: _gpu, ...baseForm } = formData;
       const submitPayload: ServiceFormType = {
-        ...formData,
+        ...baseForm,
         category: legacyEnum,
         category_name: selectedCatName,
         service_category_group: selectedCatName,
@@ -328,6 +339,14 @@ const ServiceManagement = () => {
         ironing_group: excludeIroning ? 'none' : undefined,
         package_weight_kg: detectedPackageKg,
         duration_value: effectiveSkipProduction ? 0 : formData.duration_value,
+        ...(isOwnerOnly
+          ? {
+              commission_type: formData.commission_type,
+              commission_value:
+                formData.commission_type === 'NONE' ? 0 : Math.max(0, Number(formData.commission_value || 0)),
+              generate_production_unit: Boolean(formData.generate_production_unit),
+            }
+          : {}),
       };
 
       if (editingService) {
@@ -336,6 +355,15 @@ const ServiceManagement = () => {
           id: editingService.id,
           data: submitPayload,
         });
+        if (isOwnerOnly) {
+          await (supabase as any).rpc('owner_update_service_commission', {
+            p_service_ids: [editingService.id],
+            p_commission_type: formData.commission_type,
+            p_commission_value:
+              formData.commission_type === 'NONE' ? 0 : Math.max(0, Number(formData.commission_value || 0)),
+            p_generate_production_unit: Boolean(formData.generate_production_unit),
+          });
+        }
       } else {
         // Create new service
         await createServiceMutation.mutateAsync(submitPayload);
@@ -365,6 +393,9 @@ const ServiceManagement = () => {
       skip_iron: Boolean(service.skip_iron ?? isServiceInstant(service, allCategories)),
       is_addon: Boolean(service.is_addon),
       kasir_does_ironing: Boolean(service.kasir_does_ironing),
+      commission_type: (service.commission_type as ServiceCommissionType) || 'NONE',
+      commission_value: Number(service.commission_value || 0),
+      generate_production_unit: service.generate_production_unit !== false,
       unit_price: service.unit_price || 0,
       kilo_price: service.kilo_price || 0,
       supports_unit: service.supports_unit,
@@ -1220,6 +1251,96 @@ const ServiceManagement = () => {
                             ? 'Kasir Saja: Cuci & Setrika → Langsung Rak'
                             : 'Kasir Saja (Tanpa Setrika) → Langsung Rak'
                           : 'Alur Normal: Washer & Dryer → Setrika → Rak'}
+                </div>
+              </div>
+            )}
+
+            {/* Owner-only Production Unit & Commission Tariff Settings */}
+            {isOwnerOnly && (
+              <div className="rounded-xl border-2 border-purple-200 bg-purple-50/60 p-3.5 space-y-3">
+                <div className="space-y-0.5">
+                  <Label className="text-sm font-extrabold text-purple-950 flex items-center gap-1.5">
+                    <DollarSign className="h-4 w-4 text-purple-700" />
+                    Pengaturan Jasa Produksi &amp; Slot Keranjang (Khusus Owner)
+                  </Label>
+                  <p className="text-xs text-purple-800">
+                    Perubahan tarif hanya berlaku untuk unit baru / yang belum dikunci — histori selesai sebelumnya tetap aman.
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 rounded-lg border bg-white px-3 py-2">
+                  <div className="space-y-0.5">
+                    <Label htmlFor="sw-gen-unit" className="text-xs font-bold text-slate-900 cursor-pointer">
+                      Buat Slot Unit Produksi Otomatis
+                    </Label>
+                    <p className="text-[11px] text-slate-500">
+                      Matikan untuk layanan non-produksi (Self Service, Minuman, Retail, Add-on).
+                    </p>
+                  </div>
+                  <Switch
+                    id="sw-gen-unit"
+                    checked={formData.generate_production_unit}
+                    onCheckedChange={(checked) =>
+                      setFormData((p) => ({
+                        ...p,
+                        generate_production_unit: Boolean(checked),
+                        commission_type: !checked ? 'NONE' : p.commission_type,
+                        commission_value: !checked ? 0 : p.commission_value,
+                      }))
+                    }
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-bold">Tipe Jasa Produksi</Label>
+                    <Select
+                      value={formData.commission_type}
+                      disabled={!formData.generate_production_unit}
+                      onValueChange={(v) =>
+                        setFormData((p) => ({
+                          ...p,
+                          commission_type: v as ServiceCommissionType,
+                          commission_value: v === 'NONE' ? 0 : p.commission_value,
+                        }))
+                      }
+                    >
+                      <SelectTrigger className="h-10 bg-white text-xs font-bold">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {SERVICE_COMMISSION_TYPE_OPTIONS.map((opt) => (
+                          <SelectItem key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  {formData.commission_type !== 'NONE' && formData.generate_production_unit && (
+                    <div className="space-y-1">
+                      <Label className="text-xs font-bold">
+                        {formData.commission_type === 'PERCENTAGE'
+                          ? 'Nilai Jasa (% dari harga normal)'
+                          : 'Nilai Jasa Tetap (Rp / unit)'}
+                      </Label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={formData.commission_type === 'PERCENTAGE' ? 100 : undefined}
+                        value={formData.commission_value || ''}
+                        onChange={(e) =>
+                          setFormData((p) => ({
+                            ...p,
+                            commission_value: parseFloat(e.target.value) || 0,
+                          }))
+                        }
+                        placeholder={formData.commission_type === 'PERCENTAGE' ? 'Contoh: 20' : 'Contoh: 10500'}
+                        className="h-10 bg-white font-bold"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}
