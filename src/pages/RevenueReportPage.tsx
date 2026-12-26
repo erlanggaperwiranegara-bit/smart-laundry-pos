@@ -69,6 +69,7 @@ import {
 } from '@/utils/excelExport';
 import { IroningProductivityReport } from '@/components/reports/IroningProductivityReport';
 import { OwnerProductionCommissionTab } from '@/components/reports/OwnerProductionCommissionTab';
+import { OwnerPayrollTab } from '@/components/reports/OwnerPayrollTab';
 import { UnifiedExpensesTab } from '@/components/reports/UnifiedExpensesTab';
 import { IncomeStatementTab } from '@/components/reports/IncomeStatementTab';
 import {
@@ -191,7 +192,7 @@ export const RevenueReportPage: React.FC = () => {
   const canCorrectExpense = isOwner;
 
   const [activeReportTab, setActiveReportTab] = useState<
-    'financial' | 'unified_expenses' | 'pnl' | 'ironing' | 'production_commission'
+    'financial' | 'unified_expenses' | 'pnl' | 'ironing' | 'production_commission' | 'payroll'
   >('financial');
   const [voidExpenseTarget, setVoidExpenseTarget] = useState<ExpenseRecord88 | null>(null);
   const [voidExpenseReason, setVoidExpenseReason] = useState('');
@@ -718,6 +719,20 @@ export const RevenueReportPage: React.FC = () => {
             <span>Rekap Produksi &amp; Jasa Karyawan</span>
           </button>
         )}
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => setActiveReportTab('payroll')}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+              activeReportTab === 'payroll'
+                ? 'bg-white text-emerald-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Banknote className="h-4 w-4" />
+            <span>Slip Gaji</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveReportTab('ironing')}
@@ -732,7 +747,9 @@ export const RevenueReportPage: React.FC = () => {
         </button>
       </div>
 
-      {activeReportTab === 'production_commission' && isOwner ? (
+      {activeReportTab === 'payroll' && isOwner ? (
+        <OwnerPayrollTab />
+      ) : activeReportTab === 'production_commission' && isOwner ? (
         <OwnerProductionCommissionTab />
       ) : activeReportTab === 'ironing' ? (
         <IroningProductivityReport mode="owner" />
