@@ -1,0 +1,58 @@
+name: CI Quality Gate (Laundry Pro 88 POS)
+
+on:
+  pull_request:
+    branches:
+      - main
+      - laundry-pro-88-prod
+  push:
+    branches:
+      - "refactor/**"
+      - "feat/**"
+      - "fix/**"
+      - staging
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: Typecheck, Lint, Unit Tests & Production Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies (skip Playwright browser download in unit CI)
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci
+
+      - name: TypeScript typecheck (npx tsc --noEmit)
+        run: npx tsc --noEmit
+
+      - name: Strict ESLint on hardened architecture & E2E files
+        run: npx eslint src/lib/permissions.ts src/lib/permissions.test.ts src/components/auth/RoleGuard.tsx src/components/layout/AppHeader.tsx e2e/
+
+      - name: Full repository ESLint report (non-blocking legacy debt visibility)
+        continue-on-error: true
+        run: npm run lint
+
+      - name: Run Vitest unit test suite (RBAC, Payroll, Reconciliation, WA, POS)
+        run: npm test
+
+      - name: Production build & static prerender check
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || 'https://placeholder.supabase.co' }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || 'placeholder-anon-key' }}
+        run: npm run build
