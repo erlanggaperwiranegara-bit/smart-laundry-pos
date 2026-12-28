@@ -39,3 +39,5 @@ research/
 android/
 ios/
 backups/
+playwright-report/
+test-results/

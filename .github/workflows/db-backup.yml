@@ -1,0 +1,132 @@
+name: Scheduled Supabase Database Backup
+
+on:
+  schedule:
+    # Setiap Senin pukul 02:00 WIB (Minggu 19:00 UTC) — jam sepi operasional
+    - cron: "0 19 * * 0"
+  workflow_dispatch:
+    inputs:
+      backup_label:
+        description: "Label opsional (mis. pre-release atau manual-monthly)"
+        required: false
+        default: "manual"
+
+permissions:
+  contents: read
+
+jobs:
+  backup-supabase:
+    name: Dump, Compress, Encrypt & Archive PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Install PostgreSQL client tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y postgresql-client openssl
+
+      - name: Validate required SUPABASE_DB_URL secret
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::Secret SUPABASE_DB_URL belum diisi di Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Dump Supabase PostgreSQL (public schema + data, portable SQL & custom format)
+        id: dump
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+          BACKUP_LABEL: ${{ inputs.backup_label || 'weekly' }}
+        run: |
+          set -euo pipefail
+          mkdir -p backups
+          TS=$(TZ="Asia/Jakarta" date +"%Y%m%d_%H%M%S_WIB")
+          SAFE_LABEL=$(echo "$BACKUP_LABEL" | tr -cd 'a-zA-Z0-9_-')
+          BASE_NAME="laundrypro88_${SAFE_LABEL}_${TS}"
+
+          # 1. Portable SQL dump (schema + data untuk ketahanan jangka panjang 20+ tahun)
+          pg_dump "$SUPABASE_DB_URL" \
+            --schema=public \
+            --no-owner \
+            --no-privileges \
+            --format=plain \
+            --file="backups/${BASE_NAME}.sql"
+
+          # 2. Custom binary dump (untuk pg_restore cepat & selektif per tabel)
+          pg_dump "$SUPABASE_DB_URL" \
+            --schema=public \
+            --no-owner \
+            --no-privileges \
+            --format=custom \
+            --file="backups/${BASE_NAME}.dump"
+
+          # Gabungkan & kompres maksimal
+          tar -czf "backups/${BASE_NAME}.tar.gz" \
+            -C backups \
+            "${BASE_NAME}.sql" \
+            "${BASE_NAME}.dump"
+          rm -f "backups/${BASE_NAME}.sql" "backups/${BASE_NAME}.dump"
+
+          # Enkripsi AES-256-CBC + PBKDF2 jika BACKUP_ENCRYPTION_PASSPHRASE diset
+          if [ -n "${BACKUP_PASSPHRASE:-}" ]; then
+            openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+              -in "backups/${BASE_NAME}.tar.gz" \
+              -out "backups/${BASE_NAME}.tar.gz.enc" \
+              -pass env:BACKUP_PASSPHRASE
+            rm -f "backups/${BASE_NAME}.tar.gz"
+            FINAL_FILE="backups/${BASE_NAME}.tar.gz.enc"
+            echo "encrypted=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::BACKUP_ENCRYPTION_PASSPHRASE belum diset — arsip disimpan terkompresi tanpa enkripsi tambahan."
+            FINAL_FILE="backups/${BASE_NAME}.tar.gz"
+            echo "encrypted=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          sha256sum "$FINAL_FILE" > "${FINAL_FILE}.sha256"
+          ls -lh "$FINAL_FILE" "${FINAL_FILE}.sha256"
+          echo "archive_path=${FINAL_FILE}" >> "$GITHUB_OUTPUT"
+          echo "checksum_path=${FINAL_FILE}.sha256" >> "$GITHUB_OUTPUT"
+          echo "base_name=${BASE_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload backup archive to GitHub Artifacts (90 days retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.dump.outputs.base_name }}
+          path: |
+            ${{ steps.dump.outputs.archive_path }}
+            ${{ steps.dump.outputs.checksum_path }}
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Optional Off-Site Upload to Cloudflare R2 (S3-compatible)
+        if: ${{ secrets.R2_ENDPOINT_URL != '' && secrets.R2_BUCKET_NAME != '' && secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT_URL: ${{ secrets.R2_ENDPOINT_URL }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          ARCHIVE_PATH: ${{ steps.dump.outputs.archive_path }}
+          CHECKSUM_PATH: ${{ steps.dump.outputs.checksum_path }}
+        run: |
+          aws s3 cp "$ARCHIVE_PATH" "s3://${R2_BUCKET_NAME}/laundry-pro-88/backups/$(basename "$ARCHIVE_PATH")" --endpoint-url "$R2_ENDPOINT_URL"
+          aws s3 cp "$CHECKSUM_PATH" "s3://${R2_BUCKET_NAME}/laundry-pro-88/backups/$(basename "$CHECKSUM_PATH")" --endpoint-url "$R2_ENDPOINT_URL"
+
+      - name: Optional Off-Site Upload to Google Drive (via rclone)
+        if: ${{ secrets.RCLONE_GDRIVE_CONFIG_BASE64 != '' && secrets.RCLONE_GDRIVE_DEST != '' }}
+        env:
+          RCLONE_GDRIVE_CONFIG_BASE64: ${{ secrets.RCLONE_GDRIVE_CONFIG_BASE64 }}
+          RCLONE_GDRIVE_DEST: ${{ secrets.RCLONE_GDRIVE_DEST }}
+          ARCHIVE_PATH: ${{ steps.dump.outputs.archive_path }}
+          CHECKSUM_PATH: ${{ steps.dump.outputs.checksum_path }}
+        run: |
+          sudo apt-get install -y rclone
+          mkdir -p ~/.config/rclone
+          echo "$RCLONE_GDRIVE_CONFIG_BASE64" | base64 -d > ~/.config/rclone/rclone.conf
+          rclone copy "$ARCHIVE_PATH" "$RCLONE_GDRIVE_DEST"
+          rclone copy "$CHECKSUM_PATH" "$RCLONE_GDRIVE_DEST"
+          rm -f ~/.config/rclone/rclone.conf
