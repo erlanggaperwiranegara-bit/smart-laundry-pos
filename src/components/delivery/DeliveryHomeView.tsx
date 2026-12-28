@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { HandoverVerificationModal } from '@/components/orders/ProductionActionModals';
+import { AppHeader } from '@/components/layout/AppHeader';
 import {
   STATUS_META,
   buildOutForDeliveryWAMessage,
@@ -177,67 +178,30 @@ export const DeliveryHomeView: React.FC = () => {
 
   return (
     <div className="space-y-5 pb-6">
-      {/* Focused Header for Delivery */}
-      <Card className="border-orange-200 shadow-sm rounded-2xl bg-white">
-        <CardContent className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3.5">
-            <div className="h-12 w-12 rounded-xl bg-orange-600 text-white flex items-center justify-center font-black text-lg">
-              {branchCode}
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-black text-slate-900">
-                  Pengantaran & Serah Terima — {currentStore?.store_name}
-                </h1>
-                <Badge className="bg-orange-100 text-orange-900 border border-orange-300 font-bold">
-                  Peran: Delivery
-                </Badge>
-                {canIron && (
-                  <Badge className="bg-purple-100 text-purple-900 border border-purple-300 font-bold">
-                    Rangkap Setrika
-                  </Badge>
-                )}
-              </div>
-              <p className="text-xs sm:text-sm text-slate-600">
-                Kurir: <b>{driverName}</b>
-                {clockInAt ? ` (Masuk ${formatTimeID(clockInAt)})` : ''} • {formatTodayDateID()}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {canIron && (
-              <Button
-                type="button"
-                onClick={() => navigate('/setrika')}
-                className="h-12 px-4 text-sm font-extrabold bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-sm"
-              >
-                <Sparkles className="h-5 w-5 mr-2" />
-                Setrika
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void refetch()}
-              disabled={isRefetching}
-              className="h-12 px-4 font-bold rounded-xl"
-            >
-              <RefreshCw className={`h-4 w-4 mr-1.5 ${isRefetching ? 'animate-spin' : ''}`} />
-              Segarkan
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleLogout}
-              className="h-12 px-4 font-bold border-rose-200 text-rose-700 hover:bg-rose-50 rounded-xl"
-            >
-              <LogOut className="h-5 w-5 mr-1.5" />
-              Logout
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+      {/* Focused Header for Delivery (Terpusat via AppHeader + src/lib/permissions.ts) */}
+      <AppHeader
+        variant="workspace"
+        accentColor="orange"
+        title={`Pengantaran & Serah Terima — ${currentStore?.store_name || 'Laundry Pro 88'}`}
+        subtitle={
+          <>
+            Kurir: <b>{driverName}</b>
+            {clockInAt ? ` (Masuk ${formatTimeID(clockInAt)})` : ''} • {formatTodayDateID()}
+          </>
+        }
+        extraActions={
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void refetch()}
+            disabled={isRefetching}
+            className="h-12 px-4 font-bold rounded-xl"
+          >
+            <RefreshCw className={`h-4 w-4 mr-1.5 ${isRefetching ? 'animate-spin' : ''}`} />
+            Segarkan
+          </Button>
+        }
+      />
 
       {/* 3 Delivery Tabs */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">

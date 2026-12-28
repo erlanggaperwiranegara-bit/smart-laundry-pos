@@ -1,31 +1,31 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
-import { useAuth } from '@/contexts/AuthContext';
-import { isAdminOrManagerRole, isOwnerRole } from '@/types/laundryPro88';
+import { RoleGuard } from '@/components/auth/RoleGuard';
+import type { PermissionCapabilityKey } from '@/lib/permissions';
 
 interface OwnerRouteProps {
   children: React.ReactNode;
   allowManager?: boolean;
   allowServiceAvailabilityToggle?: boolean;
+  require?: PermissionCapabilityKey | PermissionCapabilityKey[];
 }
 
+/**
+ * Backward-compatible wrapper delegating to centralized `RoleGuard` + `src/lib/permissions.ts`.
+ */
 export const OwnerRoute: React.FC<OwnerRouteProps> = ({
   children,
   allowManager = false,
   allowServiceAvailabilityToggle = false,
+  require,
 }) => {
-  const { user, appRole, actionPermissions } = useAuth();
-
-  if (!user) {
-    return <Navigate to="/login" replace />;
+  if (require) {
+    return <RoleGuard require={require}>{children}</RoleGuard>;
   }
-
-  const allowed =
-    (allowManager ? isAdminOrManagerRole(appRole) : isOwnerRole(appRole)) ||
-    (allowServiceAvailabilityToggle && actionPermissions.can_manage_service_availability);
-  if (!allowed) {
-    return <Navigate to="/home" replace />;
+  if (allowServiceAvailabilityToggle) {
+    return <RoleGuard require="canAccessServices">{children}</RoleGuard>;
   }
-
-  return <>{children}</>;
+  if (allowManager) {
+    return <RoleGuard>{children}</RoleGuard>;
+  }
+  return <RoleGuard require="isOwner">{children}</RoleGuard>;
 };

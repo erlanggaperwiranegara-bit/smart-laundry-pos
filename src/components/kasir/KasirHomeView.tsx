@@ -45,6 +45,7 @@ import { Input } from '@/components/ui/input';
 import { CloseShiftModal } from '@/components/kasir/CloseShiftModal';
 import { QuickPickupModal } from '@/components/kasir/QuickPickupModal';
 import { KasirExpenseModal } from '@/components/kasir/KasirExpenseModal';
+import { AppHeader } from '@/components/layout/AppHeader';
 import { PrinterSettingsModal } from '@/components/thermal/PrinterSettingsModal';
 import { BranchIncomingShipmentsCard } from '@/components/warehouse/BranchIncomingShipmentsCard';
 import { ProductionQueueBoard } from '@/components/production/ProductionQueueBoard';
@@ -515,60 +516,19 @@ export const KasirHomeView: React.FC = () => {
 
   return (
     <div className="space-y-5 pb-6">
-      {/* a. HEADER RINGKAS KASIR */}
-      <Card className="border-slate-200 shadow-sm rounded-2xl bg-white">
-        <CardContent className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3.5">
-            <div className="h-12 w-12 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black text-lg flex-shrink-0">
-              {branchCode}
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg sm:text-xl font-black text-slate-900">
-                  {currentStore?.store_name || 'Laundry Pro 88'}
-                </h1>
-                <Badge className="bg-blue-100 text-blue-800 border border-blue-300 font-bold">
-                  Kasir
-                </Badge>
-              </div>
-              <p className="text-xs sm:text-sm text-slate-600 font-medium">
-                Petugas: <b>{cashierName}</b>
-                {clockInAt ? ` (Masuk ${formatTimeID(clockInAt)})` : ''} • {formatTodayDateID()}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {canIron && (
-              <Button
-                type="button"
-                onClick={() => navigate('/setrika')}
-                className="h-12 px-4 text-sm font-extrabold bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-sm"
-              >
-                <Sparkles className="h-5 w-5 mr-2" />
-                Setrika
-              </Button>
-            )}
-            {actionPermissions.can_manage_service_availability && (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => navigate('/services')}
-                className="h-12 px-3.5 text-sm font-bold border-cyan-300 text-cyan-900 bg-cyan-50/70 hover:bg-cyan-100 rounded-xl"
-              >
-                <Wrench className="h-4 w-4 mr-1.5" />
-                Status Layanan
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => navigate('/kasbon')}
-              className="h-12 px-3.5 text-sm font-bold border-indigo-300 text-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 rounded-xl"
-            >
-              <Wallet className="h-4 w-4 mr-1.5" />
-              Kasbon
-            </Button>
+      {/* a. HEADER RINGKAS KASIR (Terpusat via AppHeader + src/lib/permissions.ts) */}
+      <AppHeader
+        variant="workspace"
+        title={currentStore?.store_name || 'Laundry Pro 88'}
+        accentColor="blue"
+        subtitle={
+          <>
+            Petugas: <b>{cashierName}</b>
+            {clockInAt ? ` (Masuk ${formatTimeID(clockInAt)})` : ''} • {formatTodayDateID()}
+          </>
+        }
+        extraActions={
+          <>
             {homePermissions.can_record_expense && (
               <Button
                 type="button"
@@ -608,18 +568,9 @@ export const KasirHomeView: React.FC = () => {
                 />
               )}
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleLogout}
-              className="h-12 px-4 text-sm font-bold border-rose-200 text-rose-700 hover:bg-rose-50 rounded-xl"
-            >
-              <LogOut className="h-5 w-5 mr-1.5" />
-              Logout
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
+          </>
+        }
+      />
 
       {/* Kiriman Gudang Pusat Menunggu Konfirmasi (otomatis sembunyi jika 0) */}
       <BranchIncomingShipmentsCard />

@@ -58,6 +58,7 @@ import {
 } from '@/utils/orderRouting';
 import { BranchIncomingShipmentsCard } from '@/components/warehouse/BranchIncomingShipmentsCard';
 import { ProductionQueueBoard } from '@/components/production/ProductionQueueBoard';
+import { AppHeader } from '@/components/layout/AppHeader';
 
 type MainTab = 'queue' | 'achievements';
 type AchievementFilter = 'today' | 'month' | 'custom';
@@ -459,69 +460,33 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
 
   return (
     <div className="mx-auto max-w-xl space-y-4 pb-8">
-      {/* Compact Mobile-First Header */}
-      <Card className="border-purple-200 shadow-sm rounded-2xl bg-white">
-        <CardContent className="p-3.5 sm:p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="h-11 w-11 rounded-xl bg-purple-600 text-white flex items-center justify-center font-black text-base shrink-0">
-                {branchCode}
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <h1 className="text-base sm:text-lg font-black text-slate-900 truncate">
-                    {staffName}
-                  </h1>
-                  <Badge className="bg-purple-100 text-purple-900 border border-purple-300 text-[11px] font-bold">
-                    {appRole === 'setrika' || appRole === 'operator'
-                      ? 'Setrika'
-                      : 'Rangkap Setrika'}
-                  </Badge>
-                </div>
-                <p className="text-xs text-slate-600 truncate">
-                  {currentStore?.store_name}
-                  {clockInAt ? ` • Masuk ${formatTimeID(clockInAt)}` : ''}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {!embedded && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => navigate('/kasbon')}
-                  className="h-11 px-3 font-bold border-indigo-300 text-indigo-900 bg-indigo-50/70 hover:bg-indigo-100 rounded-xl text-xs"
-                >
-                  <Wallet className="h-4 w-4 sm:mr-1.5" />
-                  <span className="hidden sm:inline">Kasbon</span>
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                title="Segarkan"
-                onClick={refreshAll}
-                disabled={isRefreshing}
-                className="h-11 w-11 rounded-xl"
-              >
-                <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
-              </Button>
-              {!embedded && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={handleLogout}
-                  className="h-11 px-3 font-bold border-rose-200 text-rose-700 hover:bg-rose-50 rounded-xl"
-                >
-                  <LogOut className="h-4 w-4 sm:mr-1.5" />
-                  <span className="hidden sm:inline">Keluar</span>
-                </Button>
-              )}
-            </div>
-          </div>
-
+      {/* Compact Mobile-First Header (Terpusat via AppHeader + src/lib/permissions.ts) */}
+      <AppHeader
+        variant="workspace"
+        compact
+        embedded={embedded}
+        accentColor="purple"
+        title={staffName}
+        subtitle={
+          <>
+            {currentStore?.store_name}
+            {clockInAt ? ` • Masuk ${formatTimeID(clockInAt)}` : ''}
+          </>
+        }
+        extraActions={
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            title="Segarkan"
+            onClick={refreshAll}
+            disabled={isRefreshing}
+            className="h-11 w-11 rounded-xl"
+          >
+            <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+          </Button>
+        }
+        footerBar={
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-2 border-t">
             <span>{formatTodayDateID()}</span>
             <div className="flex items-center gap-2">
@@ -535,8 +500,8 @@ export const SetrikaHomeView: React.FC<SetrikaHomeViewProps> = ({ embedded = fal
               )}
             </div>
           </div>
-        </CardContent>
-      </Card>
+        }
+      />
 
       {/* Pending incoming warehouse shipments for this branch (auto-hides when 0) */}
       <BranchIncomingShipmentsCard compact />

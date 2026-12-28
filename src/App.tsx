@@ -17,7 +17,7 @@ import { AuthProvider } from "./contexts/AuthContext";
 import { StoreProvider } from "./contexts/StoreContext";
 import { ThermalPrinterProvider } from "./contexts/ThermalPrinterContext";
 import { ProtectedRoute } from "./components/auth/ProtectedRoute";
-import { OwnerRoute } from "./components/auth/OwnerRoute";
+import { RoleGuard } from "./components/auth/RoleGuard";
 import { ProtectedRedirect } from "./components/auth/ProtectedRedirect";
 import { AppLayout } from "./components/layout/AppLayout";
 import { AndroidBackButtonHandler } from "./components/layout/AndroidBackButtonHandler";
@@ -94,9 +94,11 @@ const App = () => (
                   path="/pos" 
                   element={
                     <ProtectedRoute>
-                      <AppLayout>
-                        <Index />
-                      </AppLayout>
+                      <RoleGuard require="canAccessPOS">
+                        <AppLayout>
+                          <Index />
+                        </AppLayout>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -104,9 +106,11 @@ const App = () => (
                   path="/order-history" 
                   element={
                     <ProtectedRoute>
-                      <AppLayout>
-                        <OrderHistory />
-                      </AppLayout>
+                      <RoleGuard require="canAccessOrderHistory">
+                        <AppLayout>
+                          <OrderHistory />
+                        </AppLayout>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -114,9 +118,11 @@ const App = () => (
                   path="/customers" 
                   element={
                     <ProtectedRoute>
-                      <AppLayout>
-                        <CustomersPage />
-                      </AppLayout>
+                      <RoleGuard require="canAccessCustomers">
+                        <AppLayout>
+                          <CustomersPage />
+                        </AppLayout>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -124,11 +130,11 @@ const App = () => (
                   path="/services" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute allowManager allowServiceAvailabilityToggle>
+                      <RoleGuard require="canAccessServices">
                         <AppLayout>
                           <ServiceManagement />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -136,11 +142,11 @@ const App = () => (
                   path="/warehouse" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute allowManager>
+                      <RoleGuard require="canAccessWarehouse">
                         <AppLayout>
                           <WarehousePage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -148,9 +154,11 @@ const App = () => (
                   path="/setrika" 
                   element={
                     <ProtectedRoute>
-                      <AppLayout>
-                        <SetrikaWorkspacePage />
-                      </AppLayout>
+                      <RoleGuard require="canAccessIroningQueue">
+                        <AppLayout>
+                          <SetrikaWorkspacePage />
+                        </AppLayout>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -158,11 +166,11 @@ const App = () => (
                   path="/ironing-performance" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute allowManager>
+                      <RoleGuard require="canAccessIroningPerformance">
                         <AppLayout>
                           <IroningPerformancePage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -170,11 +178,11 @@ const App = () => (
                   path="/stores" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute>
+                      <RoleGuard require="canManageMasterData">
                         <AppLayout>
                           <StoreManagementPage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -182,11 +190,11 @@ const App = () => (
                   path="/whatsapp-broadcast" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute>
+                      <RoleGuard require="canManageMasterData">
                         <AppLayout>
                           <WhatsAppBroadcastPage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -194,11 +202,11 @@ const App = () => (
                   path="/revenue-report" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute>
+                      <RoleGuard require="canAccessOwnerReports">
                         <AppLayout>
                           <RevenueReportPage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -206,11 +214,11 @@ const App = () => (
                   path="/employees" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute>
+                      <RoleGuard require="canManageMasterData">
                         <AppLayout>
                           <EmployeesPage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -218,11 +226,11 @@ const App = () => (
                   path="/audit-logs" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute>
+                      <RoleGuard require="canManageMasterData">
                         <AppLayout>
                           <AuditLogsPage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -230,9 +238,11 @@ const App = () => (
                   path="/expenses" 
                   element={
                     <ProtectedRoute>
-                      <AppLayout>
-                        <ExpensesPage />
-                      </AppLayout>
+                      <RoleGuard require="canAccessExpenses">
+                        <AppLayout>
+                          <ExpensesPage />
+                        </AppLayout>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -240,9 +250,11 @@ const App = () => (
                   path="/kasbon" 
                   element={
                     <ProtectedRoute>
-                      <AppLayout>
-                        <KasbonPage />
-                      </AppLayout>
+                      <RoleGuard require="canAccessKasbon">
+                        <AppLayout>
+                          <KasbonPage />
+                        </AppLayout>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -250,11 +262,11 @@ const App = () => (
                   path="/analytics" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute>
+                      <RoleGuard require="canAccessOwnerReports">
                         <AppLayout>
                           <AnalyticsCrmForecastPage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
@@ -262,11 +274,11 @@ const App = () => (
                   path="/reconciliation" 
                   element={
                     <ProtectedRoute>
-                      <OwnerRoute allowManager>
+                      <RoleGuard require="canSubmitCustomDeposit">
                         <AppLayout>
                           <BankQrisReconciliationPage />
                         </AppLayout>
-                      </OwnerRoute>
+                      </RoleGuard>
                     </ProtectedRoute>
                   } 
                 />
