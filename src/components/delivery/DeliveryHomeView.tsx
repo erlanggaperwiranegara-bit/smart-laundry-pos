@@ -9,6 +9,7 @@ import {
   Phone,
   RefreshCw,
   Shirt,
+  Sparkles,
   Truck,
 } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -43,7 +44,7 @@ import {
 type DeliveryTab = 'ready' | 'delivering' | 'done';
 
 export const DeliveryHomeView: React.FC = () => {
-  const { user, clockInAt, signOut } = useAuth();
+  const { user, canIron, clockInAt, signOut } = useAuth();
   const { currentStore } = useStore();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -191,6 +192,11 @@ export const DeliveryHomeView: React.FC = () => {
                 <Badge className="bg-orange-100 text-orange-900 border border-orange-300 font-bold">
                   Peran: Delivery
                 </Badge>
+                {canIron && (
+                  <Badge className="bg-purple-100 text-purple-900 border border-purple-300 font-bold">
+                    Rangkap Setrika
+                  </Badge>
+                )}
               </div>
               <p className="text-xs sm:text-sm text-slate-600">
                 Kurir: <b>{driverName}</b>
@@ -199,7 +205,17 @@ export const DeliveryHomeView: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {canIron && (
+              <Button
+                type="button"
+                onClick={() => navigate('/setrika')}
+                className="h-12 px-4 text-sm font-extrabold bg-purple-600 hover:bg-purple-700 text-white rounded-xl shadow-sm"
+              >
+                <Sparkles className="h-5 w-5 mr-2" />
+                Setrika
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"

@@ -59,6 +59,8 @@ describe('homePermissions, actionPermissions & canUserIron utilities', () => {
     expect(canUserIron({ app_role: 'setrika', can_iron: false })).toBe(true);
     expect(canUserIron({ app_role: 'kasir', can_iron: true })).toBe(true); // Dean / Via
     expect(canUserIron({ app_role: 'manager', can_iron: true })).toBe(true); // Fitri / Yuni
+    expect(canUserIron({ app_role: 'delivery', can_iron: true })).toBe(true); // Yuli (Delivery + Rangkap Setrika)
+    expect(canUserIron({ app_role: 'delivery', can_iron: false })).toBe(false);
     expect(canUserIron({ app_role: 'kasir', can_iron: false })).toBe(false); // Sumi / Fenti / Nisa / Nike
     expect(canUserIron({ app_role: 'kasir', can_iron: null })).toBe(false);
   });
