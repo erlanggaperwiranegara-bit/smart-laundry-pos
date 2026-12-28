@@ -70,6 +70,7 @@ import {
 import { IroningProductivityReport } from '@/components/reports/IroningProductivityReport';
 import { OwnerProductionCommissionTab } from '@/components/reports/OwnerProductionCommissionTab';
 import { OwnerPayrollTab } from '@/components/reports/OwnerPayrollTab';
+import { MonthlyReconciliationTab } from '@/components/reconciliation/MonthlyReconciliationTab';
 import { UnifiedExpensesTab } from '@/components/reports/UnifiedExpensesTab';
 import { IncomeStatementTab } from '@/components/reports/IncomeStatementTab';
 import {
@@ -192,7 +193,7 @@ export const RevenueReportPage: React.FC = () => {
   const canCorrectExpense = isOwner;
 
   const [activeReportTab, setActiveReportTab] = useState<
-    'financial' | 'unified_expenses' | 'pnl' | 'ironing' | 'production_commission' | 'payroll'
+    'financial' | 'unified_expenses' | 'pnl' | 'ironing' | 'production_commission' | 'payroll' | 'monthly_closing'
   >('financial');
   const [voidExpenseTarget, setVoidExpenseTarget] = useState<ExpenseRecord88 | null>(null);
   const [voidExpenseReason, setVoidExpenseReason] = useState('');
@@ -733,6 +734,20 @@ export const RevenueReportPage: React.FC = () => {
             <span>Slip Gaji</span>
           </button>
         )}
+        {isOwner && (
+          <button
+            type="button"
+            onClick={() => setActiveReportTab('monthly_closing')}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+              activeReportTab === 'monthly_closing'
+                ? 'bg-white text-blue-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Wallet className="h-4 w-4" />
+            <span>Tutup Buku Tunai &amp; QRIS</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setActiveReportTab('ironing')}
@@ -747,7 +762,9 @@ export const RevenueReportPage: React.FC = () => {
         </button>
       </div>
 
-      {activeReportTab === 'payroll' && isOwner ? (
+      {activeReportTab === 'monthly_closing' && isOwner ? (
+        <MonthlyReconciliationTab />
+      ) : activeReportTab === 'payroll' && isOwner ? (
         <OwnerPayrollTab />
       ) : activeReportTab === 'production_commission' && isOwner ? (
         <OwnerProductionCommissionTab />
