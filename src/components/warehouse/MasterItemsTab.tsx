@@ -52,6 +52,7 @@ import {
 import { formatRp } from '@/types/laundryPro88';
 import {
   downloadMasterItemsTemplate,
+  extractWarehouseErrorMessage,
   formatQtyNumber,
   isMasterItemLowStock,
   parseMasterItemsFile,
@@ -177,7 +178,7 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
       setAddOpen(false);
       onChanged();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal menambah master barang');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal menambah master barang'));
     } finally {
       setSavingAdd(false);
     }
@@ -228,7 +229,7 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
       setEditTarget(null);
       onChanged();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal memperbarui master barang');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal memperbarui master barang'));
     } finally {
       setSavingEdit(false);
     }
@@ -244,7 +245,7 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
         toast.error('File kosong atau tidak ada baris data yang terbaca.');
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal membaca file Excel/CSV');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal membaca file Excel/CSV'));
     } finally {
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
@@ -313,7 +314,7 @@ export const MasterItemsTab: React.FC<MasterItemsTabProps> = ({
       setUpdateExistingMeta(false);
       onChanged();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal mengimpor Master Barang');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal mengimpor Master Barang'));
     } finally {
       setImporting(false);
     }

@@ -686,3 +686,27 @@ export function evaluateShipmentTargetHighlight(
   }
   return null;
 }
+
+/**
+ * Extracts a human-readable error message from both native `Error` instances
+ * and Supabase PostgREST error objects (`{ message, details, hint }`), which are
+ * plain objects and therefore fail `err instanceof Error`.
+ */
+export function extractWarehouseErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.message === 'string' && rec.message.trim()) {
+      return rec.message.trim();
+    }
+    if (typeof rec.details === 'string' && rec.details.trim()) {
+      return rec.details.trim();
+    }
+  }
+  if (typeof err === 'string' && err.trim()) {
+    return err.trim();
+  }
+  return fallback;
+}

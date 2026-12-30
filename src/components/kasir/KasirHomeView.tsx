@@ -21,6 +21,7 @@ import {
   Search,
   Shirt,
   Sparkles,
+  Truck,
   UserCheck,
   Wallet,
   Waves,
@@ -78,6 +79,7 @@ import {
 } from '@/types/laundryPro88';
 import {
   getOrderItemTypeBadges,
+  isOrderDelivery,
   isOrderDirectSetrika,
   isOrderKasirDoesIroning,
   isOrderKasirOnly,
@@ -406,8 +408,11 @@ export const KasirHomeView: React.FC = () => {
     settlement?: { paymentMethod: PaymentMethod88; cashReceived?: number }
   ) => {
     const remainingBefore = getRemainingBalance(order);
+    const nowIso = new Date().toISOString();
     const patch: Record<string, unknown> = {
       execution_status: 'completed',
+      completed_at: nowIso,
+      updated_at: nowIso,
     };
     if (settlement && remainingBefore > 0) {
       patch.payment_status = 'completed';
@@ -995,6 +1000,12 @@ export const KasirHomeView: React.FC = () => {
                           <Badge variant="outline" className={`text-xs font-bold ${meta.colorClass}`}>
                             {meta.label}
                           </Badge>
+                          {isOrderDelivery(order) && (
+                            <Badge className="bg-orange-600 text-white border border-orange-700 text-xs font-extrabold gap-1">
+                              <Truck className="h-3.5 w-3.5" />
+                              Delivery Pick-Up
+                            </Badge>
+                          )}
                           {isOrderKasirDoesIroning(order) && (
                             <Badge className="bg-amber-100 text-amber-950 border border-amber-300 text-xs font-extrabold">
                               Kasir: Cuci &amp; Setrika
@@ -1235,6 +1246,17 @@ export const KasirHomeView: React.FC = () => {
 
                         {order.execution_status === 'ready_for_pickup' && (
                           <>
+                            {isOrderDelivery(order) && (
+                              <div className="w-full rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-xs text-orange-950 flex items-center gap-2">
+                                <Truck className="h-4 w-4 text-orange-600 shrink-0" />
+                                <span>
+                                  <b>Paket Delivery Pick-Up:</b> Tunggu Kurir Delivery klik{' '}
+                                  <b>&ldquo;Mulai Antar&rdquo;</b> di aplikasi Delivery agar tercatat
+                                  dalam daftar pengantaran. Klik <i>Serahkan ke Pelanggan</i> di
+                                  kasir hanya jika pelanggan mengambil sendiri ke outlet.
+                                </span>
+                              </div>
+                            )}
                             <Button
                               type="button"
                               onClick={() => void handleSendReadyWA(order)}

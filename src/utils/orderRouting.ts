@@ -40,6 +40,7 @@ export interface CartRoutingPlan {
   isNonIroningSetrika: boolean;
   isPureDryClean: boolean;
   hasInstantOrAddonItems: boolean;
+  hasDeliveryAddon: boolean;
   hasLaundryItems: boolean;
 }
 
@@ -63,7 +64,7 @@ export function resolveServiceRoutingFlags(
   categories: ServiceCategory88[] = DEFAULT_SERVICE_CATEGORIES_88
 ): ServiceRoutingFlags {
   const isAddon =
-    Boolean(svc.is_addon) || /^DELIVERY\s+PICKUP\b/i.test(String(svc.name || '').trim());
+    Boolean(svc.is_addon) || /^DELIVERY\s+PICK[\s-]*UP\b/i.test(String(svc.name || '').trim());
   if (isAddon) {
     return {
       skip_washer: true,
@@ -134,6 +135,7 @@ export function resolveCartRouting(
       isNonIroningSetrika: false,
       isPureDryClean: false,
       hasInstantOrAddonItems: false,
+      hasDeliveryAddon: false,
       hasLaundryItems: false,
     };
   }
@@ -146,6 +148,7 @@ export function resolveCartRouting(
   const addonItems = resolved.filter((r) => r.flags.is_addon);
   const nonAddonItems = resolved.filter((r) => !r.flags.is_addon);
   const hasInstantOrAddonItems = resolved.some((r) => r.flags.skip_production || r.flags.is_addon);
+  const hasDeliveryAddon = addonItems.length > 0;
 
   // Rule: Add-on only (e.g., DELIVERY PICKUP alone without core or instant items) MUST be rejected!
   if (nonAddonItems.length === 0) {
@@ -160,6 +163,7 @@ export function resolveCartRouting(
       isNonIroningSetrika: false,
       isPureDryClean: false,
       hasInstantOrAddonItems: true,
+      hasDeliveryAddon: true,
       hasLaundryItems: false,
     };
   }
@@ -181,6 +185,7 @@ export function resolveCartRouting(
         isNonIroningSetrika: false,
         isPureDryClean: false,
         hasInstantOrAddonItems: true,
+        hasDeliveryAddon: true,
         hasLaundryItems: false,
       };
     }
@@ -196,6 +201,7 @@ export function resolveCartRouting(
       isNonIroningSetrika: false,
       isPureDryClean: false,
       hasInstantOrAddonItems: true,
+      hasDeliveryAddon: false,
       hasLaundryItems: false,
     };
   }
@@ -236,6 +242,7 @@ export function resolveCartRouting(
       isNonIroningSetrika,
       isPureDryClean,
       hasInstantOrAddonItems,
+      hasDeliveryAddon,
       hasLaundryItems: true,
     };
   }
@@ -252,6 +259,7 @@ export function resolveCartRouting(
       isNonIroningSetrika: false,
       isPureDryClean: false,
       hasInstantOrAddonItems,
+      hasDeliveryAddon,
       hasLaundryItems: true,
     };
   }
@@ -267,8 +275,23 @@ export function resolveCartRouting(
     isNonIroningSetrika,
     isPureDryClean,
     hasInstantOrAddonItems,
+    hasDeliveryAddon,
     hasLaundryItems: true,
   };
+}
+
+/**
+ * Checks whether an order includes Delivery Pick-Up (either via `orders.is_delivery`
+ * or via any add-on / delivery item on `order_items`).
+ */
+export function isOrderDelivery(order: Partial<LaundryOrder88> | null | undefined): boolean {
+  if (!order) return false;
+  if (order.is_delivery) return true;
+  return ((order.order_items || []) as OrderItem88[]).some(
+    (item) =>
+      Boolean(item.is_addon) ||
+      /\bdelivery\b|\bpick[\s-]*up\b/i.test(String(item.service_name || ''))
+  );
 }
 
 /**

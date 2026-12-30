@@ -39,6 +39,7 @@ import {
   type WarehouseTransactionRow,
 } from '@/types/warehouse';
 import {
+  extractWarehouseErrorMessage,
   filterBranchStaffByTargetRole,
   formatDateIndoShort,
   formatDateTimeIndoShort,
@@ -90,7 +91,7 @@ export const WarehouseVoidModal: React.FC<VoidModalProps> = ({
       onOpenChange(false);
       onSuccess();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal melakukan Void transaksi');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal melakukan Void transaksi'));
     } finally {
       setSaving(false);
     }
@@ -248,7 +249,7 @@ export const WarehouseLimitedEditModal: React.FC<LimitedEditModalProps> = ({
       onOpenChange(false);
       onSuccess();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan edit terbatas');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal menyimpan edit terbatas'));
     } finally {
       setSaving(false);
     }
@@ -464,7 +465,7 @@ export const WarehouseConfirmReceiptModal: React.FC<ConfirmReceiptModalProps> = 
       onOpenChange(false);
       onSuccess();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal mengonfirmasi penerimaan');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal mengonfirmasi penerimaan'));
     } finally {
       setSaving(false);
     }

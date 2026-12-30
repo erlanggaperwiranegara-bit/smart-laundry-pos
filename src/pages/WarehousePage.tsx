@@ -71,6 +71,7 @@ import {
 import {
   canOwnerEditWarehouseTx,
   computeWarehouseKpiMetrics,
+  extractWarehouseErrorMessage,
   filterBranchStaffByTargetRole,
   formatDateIndoShort,
   formatDateTimeIndoShort,
@@ -454,7 +455,7 @@ export const WarehousePage: React.FC = () => {
       if (inNotesRef.current) inNotesRef.current.style.height = '46px';
       refreshAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal mencatat barang masuk');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal mencatat barang masuk'));
     } finally {
       setSavingIn(false);
     }
@@ -507,7 +508,7 @@ export const WarehousePage: React.FC = () => {
       if (outNotesRef.current) outNotesRef.current.style.height = '46px';
       refreshAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal mencatat barang keluar');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal mencatat barang keluar'));
     } finally {
       setSavingOut(false);
     }
@@ -547,7 +548,7 @@ export const WarehousePage: React.FC = () => {
       if (adjReasonRef.current) adjReasonRef.current.style.height = '46px';
       refreshAll();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan penyesuaian stok');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal menyimpan penyesuaian stok'));
     } finally {
       setSavingAdj(false);
     }
@@ -606,7 +607,7 @@ export const WarehousePage: React.FC = () => {
       });
       toast.success('File Excel rekap Gudang (.xlsx) berhasil diunduh!');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal export Excel gudang');
+      toast.error(extractWarehouseErrorMessage(err, 'Gagal export Excel gudang'));
     } finally {
       setExporting(false);
     }

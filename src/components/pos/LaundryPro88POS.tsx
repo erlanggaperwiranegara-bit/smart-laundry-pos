@@ -490,6 +490,7 @@ export const LaundryPro88POS: React.FC = () => {
           points_redeemed: 0,
           total_amount: totalAmount,
           execution_status: initialExecStatus,
+          is_delivery: cartRouting.hasDeliveryAddon,
           is_instant_order: isPureInstantCart,
           completed_at: instantPaidComplete ? nowIso : null,
           skip_washer: cartRouting.skipWasher,

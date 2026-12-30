@@ -4,6 +4,7 @@ import {
   buildMasterItemImportPreview,
   canOwnerEditWarehouseTx,
   computeWarehouseKpiMetrics,
+  extractWarehouseErrorMessage,
   formatDateIndoShort,
   isMasterItemLowStock,
   normalizeWarehouseItemName,
@@ -232,5 +233,22 @@ describe('warehouseHelpers', () => {
     expect(sixCol[0].unitPrice).toBe(85000);
     expect(sixCol[0].minStock).toBe(5);
     expect(sixCol[0].initialStock).toBe(10);
+  });
+
+  it('extracts detailed messages from Supabase PostgREST plain error objects as well as Error instances', () => {
+    const postgrestErr = {
+      code: 'P0001',
+      message:
+        'Void ditolak: sebagian stok "Shoes Cleaner" dari transaksi masuk ini sudah terpakai (stok tersedia: 0.00 Pcs).',
+      details: null,
+      hint: null,
+    };
+    expect(extractWarehouseErrorMessage(postgrestErr, 'Gagal melakukan Void transaksi')).toContain(
+      'Void ditolak: sebagian stok "Shoes Cleaner"'
+    );
+    expect(extractWarehouseErrorMessage(new Error('Network error'), 'Fallback')).toBe(
+      'Network error'
+    );
+    expect(extractWarehouseErrorMessage(null, 'Fallback')).toBe('Fallback');
   });
 });

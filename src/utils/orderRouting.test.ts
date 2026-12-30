@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isOrderDelivery,
   isOrderDirectSetrika,
   isOrderKasirDoesIroning,
   isOrderKasirOnly,
@@ -304,5 +305,57 @@ describe('5-Group Operational Routing (All 83 Services)', () => {
       expect(msg).not.toMatch(/\b14\s*(pcs|potong)\b/i);
       expect(msg).not.toMatch(/\b(pcs|potong)\b/i);
     }
+  });
+
+  it('Detects Delivery Pick-Up reliably in cart routing (hasDeliveryAddon) and on existing orders (isOrderDelivery)', () => {
+    const planWithDelivery = resolveCartRouting([
+      { name: '4KG CUCI SETRIKA', skip_washer: false, skip_iron: false, is_addon: false },
+      { name: 'DELIVERY PICKUP 4KG / BEDCOVER', is_addon: true, skip_washer: true, skip_iron: true },
+    ]);
+    expect(planWithDelivery.hasDeliveryAddon).toBe(true);
+
+    const planWithHyphenDelivery = resolveCartRouting([
+      { name: '4KG CUCI SETRIKA', skip_washer: false, skip_iron: false, is_addon: false },
+      { name: 'DELIVERY PICK-UP SATUAN' },
+    ]);
+    expect(planWithHyphenDelivery.hasDeliveryAddon).toBe(true);
+
+    const planWalkIn = resolveCartRouting([
+      { name: '4KG CUCI SETRIKA', skip_washer: false, skip_iron: false, is_addon: false },
+    ]);
+    expect(planWalkIn.hasDeliveryAddon).toBe(false);
+
+    expect(isOrderDelivery(mkOrder({ is_delivery: true, order_items: [] }))).toBe(true);
+    expect(
+      isOrderDelivery(
+        mkOrder({
+          is_delivery: false,
+          order_items: [
+            { service_name: '4KG SETRIKA', service_price: 20000, quantity: 1, line_total: 20000, service_type: 'unit' },
+            { service_name: 'DELIVERY PICKUP 4KG / BEDCOVER', service_price: 5000, quantity: 1, line_total: 5000, service_type: 'unit', is_addon: true },
+          ],
+        })
+      )
+    ).toBe(true);
+    expect(
+      isOrderDelivery(
+        mkOrder({
+          is_delivery: false,
+          order_items: [
+            { service_name: 'DELIVERY PICK-UP SATUAN', service_price: 5000, quantity: 1, line_total: 5000, service_type: 'unit' },
+          ],
+        })
+      )
+    ).toBe(true);
+    expect(
+      isOrderDelivery(
+        mkOrder({
+          is_delivery: false,
+          order_items: [
+            { service_name: '7KG CUCI SETRIKA', service_price: 35000, quantity: 1, line_total: 35000, service_type: 'unit' },
+          ],
+        })
+      )
+    ).toBe(false);
   });
 });
