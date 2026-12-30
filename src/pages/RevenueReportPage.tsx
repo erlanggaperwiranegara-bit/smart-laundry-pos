@@ -5,6 +5,7 @@ import {
   BarChart3,
   Building2,
   Calendar,
+  ClipboardCheck,
   CreditCard,
   Edit2,
   Eye,
@@ -71,6 +72,7 @@ import { IroningProductivityReport } from '@/components/reports/IroningProductiv
 import { OwnerProductionCommissionTab } from '@/components/reports/OwnerProductionCommissionTab';
 import { OwnerPayrollTab } from '@/components/reports/OwnerPayrollTab';
 import { MonthlyReconciliationTab } from '@/components/reconciliation/MonthlyReconciliationTab';
+import { DailyShiftClosingsTab } from '@/components/reports/DailyShiftClosingsTab';
 import { UnifiedExpensesTab } from '@/components/reports/UnifiedExpensesTab';
 import { IncomeStatementTab } from '@/components/reports/IncomeStatementTab';
 import {
@@ -193,7 +195,7 @@ export const RevenueReportPage: React.FC = () => {
   const canCorrectExpense = isOwner;
 
   const [activeReportTab, setActiveReportTab] = useState<
-    'financial' | 'unified_expenses' | 'pnl' | 'ironing' | 'production_commission' | 'payroll' | 'monthly_closing'
+    'financial' | 'daily_shifts' | 'unified_expenses' | 'pnl' | 'ironing' | 'production_commission' | 'payroll' | 'monthly_closing'
   >('financial');
   const [voidExpenseTarget, setVoidExpenseTarget] = useState<ExpenseRecord88 | null>(null);
   const [voidExpenseReason, setVoidExpenseReason] = useState('');
@@ -681,6 +683,20 @@ export const RevenueReportPage: React.FC = () => {
         {isOwner && (
           <button
             type="button"
+            onClick={() => setActiveReportTab('daily_shifts')}
+            className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
+              activeReportTab === 'daily_shifts'
+                ? 'bg-white text-blue-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ClipboardCheck className="h-4 w-4" />
+            <span>Tutup Kasir Harian</span>
+          </button>
+        )}
+        {isOwner && (
+          <button
+            type="button"
             onClick={() => setActiveReportTab('unified_expenses')}
             className={`min-h-[44px] px-4 py-2 rounded-xl text-sm font-extrabold flex items-center justify-center gap-2 transition-all ${
               activeReportTab === 'unified_expenses'
@@ -762,7 +778,9 @@ export const RevenueReportPage: React.FC = () => {
         </button>
       </div>
 
-      {activeReportTab === 'monthly_closing' && isOwner ? (
+      {activeReportTab === 'daily_shifts' && isOwner ? (
+        <DailyShiftClosingsTab />
+      ) : activeReportTab === 'monthly_closing' && isOwner ? (
         <MonthlyReconciliationTab />
       ) : activeReportTab === 'payroll' && isOwner ? (
         <OwnerPayrollTab />

@@ -1,12 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
+  ImagePlus,
+  Loader2,
   MessageCircle,
   MinusCircle,
   PlusCircle,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -29,6 +33,7 @@ import type { DailyRevenueSummary88 } from '@/hooks/useDailyRevenueLedger';
 import { computeShiftTargetCash } from '@/utils/orderCancellationRefund';
 import type { KasbonRequestRow, KasbonVoidReturnRow } from '@/types/kasbon';
 import { getKasbonEffectiveAmount } from '@/utils/kasbonHelpers';
+import { uploadShiftEnvelopePhoto } from '@/utils/shiftClosingHelpers';
 import {
   buildShiftClosingWAMessage,
   buildWhatsAppUrl,
@@ -75,7 +80,12 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   const [openingCashInput, setOpeningCashInput] = useState('200000');
   const [cashCountedInput, setCashCountedInput] = useState('');
   const [notes, setNotes] = useState('');
+  const [envelopePhotoUrl, setEnvelopePhotoUrl] = useState<string | null>(null);
+  const [envelopePhotoSizeKB, setEnvelopePhotoSizeKB] = useState<number | null>(null);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [saving, setSaving] = useState(false);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const queryClient = useQueryClient();
 
   const todayStr = getTodayDateStr();
@@ -185,6 +195,34 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     }
   }, [open, targetCashFisik]);
 
+  useEffect(() => {
+    if (open) {
+      setEnvelopePhotoUrl(null);
+      setEnvelopePhotoSizeKB(null);
+    }
+  }, [open]);
+
+  const handleEnvelopeFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('File harus berupa gambar/foto (JPG, PNG, atau WEBP).');
+      return;
+    }
+    setUploadingPhoto(true);
+    try {
+      const uploaded = await uploadShiftEnvelopePhoto(file, storeId);
+      setEnvelopePhotoUrl(uploaded.url);
+      setEnvelopePhotoSizeKB(uploaded.sizeKB);
+      toast.success(`Foto amplop tutup kasir siap (${uploaded.sizeKB} KB).`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memproses foto amplop');
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
   const cashCounted = Math.max(0, Number(cashCountedInput) || 0);
   const cashDiff = cashCounted - targetCashFisik;
 
@@ -228,6 +266,14 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   };
 
   const handleSaveShift = async (alsoSendWA = false) => {
+    if (!envelopePhotoUrl) {
+      toast.error('Wajib upload foto amplop tutup kasir terlebih dahulu sebelum menyimpan shift.');
+      return;
+    }
+    if (cashDiff !== 0 && !notes.trim()) {
+      toast.error('Catatan shift wajib diisi karena terdapat selisih laci.');
+      return;
+    }
     setSaving(true);
     try {
       const branchCode = getBranchCodeByStore(storeId, storeName);
@@ -255,6 +301,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           transfer_total: revenue.transfer,
           grand_total: revenue.total,
           unpaid_receivables: revenue.unpaidReceivablesToday,
+          envelope_photo_url: envelopePhotoUrl,
           notes:
             notes.trim() ||
             (cashDiff === 0
@@ -275,14 +322,20 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       queryClient.invalidateQueries({ queryKey: ['shift-closings'] });
       queryClient.invalidateQueries({ queryKey: ['shift-kasbon'] });
       queryClient.invalidateQueries({ queryKey: ['kasbon-requests'] });
-      toast.success('Rekap Tutup Shift berhasil disimpan ke Dashboard Owner & Manager!');
+      toast.success('Rekap Tutup Shift & Foto Amplop berhasil disimpan ke Dashboard Owner!');
       if (alsoSendWA) {
         openShiftWhatsApp();
       }
       onOpenChange(false);
       onShiftClosed?.();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal menyimpan tutup shift');
+      const msg =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err && 'message' in err
+            ? String((err as { message?: unknown }).message || 'Gagal menyimpan tutup shift')
+            : 'Gagal menyimpan tutup shift';
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
@@ -514,6 +567,125 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
             )}
           </div>
 
+          {/* Mandatory Envelope Photo Upload */}
+          <div
+            className={`rounded-xl border-2 p-4 space-y-3 ${
+              envelopePhotoUrl
+                ? 'border-emerald-300 bg-emerald-50/50'
+                : 'border-amber-300 bg-amber-50/60'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Camera className="h-4 w-4 text-blue-700" />
+                Foto Amplop Tutup Kasir <span className="text-red-600">* (WAJIB)</span>
+              </Label>
+              {envelopePhotoUrl ? (
+                <Badge className="bg-emerald-600 text-white text-[11px] font-bold">
+                  Terunggah{envelopePhotoSizeKB ? ` (${envelopePhotoSizeKB} KB)` : ''}
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="bg-white text-amber-900 border-amber-400 text-[11px] font-bold">
+                  Belum ada foto
+                </Badge>
+              )}
+            </div>
+
+            <p className="text-xs text-slate-700">
+              Foto amplop berisi uang tunai setoran &amp; catatan tanggal/cabang agar tercatat rapi
+              di Laporan Tutup Kasir Harian Owner.
+            </p>
+
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={(e) => void handleEnvelopeFileSelected(e)}
+              className="hidden"
+            />
+            <input
+              ref={galleryInputRef}
+              type="file"
+              accept="image/*"
+              onChange={(e) => void handleEnvelopeFileSelected(e)}
+              className="hidden"
+            />
+
+            {envelopePhotoUrl ? (
+              <div className="space-y-2.5">
+                <div className="rounded-xl overflow-hidden border-2 border-emerald-300 bg-white max-h-56 flex items-center justify-center">
+                  <img
+                    src={envelopePhotoUrl}
+                    alt="Preview Foto Amplop Tutup Kasir"
+                    className="max-h-56 w-auto object-contain"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={uploadingPhoto}
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="h-10 bg-white font-bold text-xs gap-1.5"
+                  >
+                    <Camera className="h-4 w-4" />
+                    Foto Ulang
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={uploadingPhoto}
+                    onClick={() => galleryInputRef.current?.click()}
+                    className="h-10 bg-white font-bold text-xs gap-1.5"
+                  >
+                    <ImagePlus className="h-4 w-4" />
+                    Ganti dari Galeri
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={uploadingPhoto}
+                    onClick={() => {
+                      setEnvelopePhotoUrl(null);
+                      setEnvelopePhotoSizeKB(null);
+                    }}
+                    className="h-10 bg-white border-rose-300 text-rose-700 hover:bg-rose-50 font-bold text-xs gap-1.5 ml-auto"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Hapus
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <Button
+                  type="button"
+                  disabled={uploadingPhoto}
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="h-12 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl gap-2"
+                >
+                  {uploadingPhoto ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Camera className="h-5 w-5" />
+                  )}
+                  {uploadingPhoto ? 'Mengompres...' : 'Ambil Foto Amplop'}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={uploadingPhoto}
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="h-12 bg-white border-slate-300 text-slate-800 hover:bg-slate-50 font-bold rounded-xl gap-2"
+                >
+                  <ImagePlus className="h-5 w-5" />
+                  Pilih dari Galeri
+                </Button>
+              </div>
+            )}
+          </div>
+
           <div className="space-y-1.5">
             <Label htmlFor="shift-notes" className="text-xs font-bold text-slate-700">
               Catatan Shift (opsional — wajib diisi jika ada selisih)
@@ -547,13 +719,20 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           </div>
         </div>
 
+        {!envelopePhotoUrl && (
+          <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 flex items-center gap-1.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            Upload foto amplop tutup kasir terlebih dahulu untuk mengaktifkan tombol Simpan.
+          </p>
+        )}
+
         <DialogFooter className="flex-col sm:flex-row gap-2">
           <Button type="button" variant="outline" className="h-12" onClick={() => onOpenChange(false)}>
             Batal
           </Button>
           <Button
             type="button"
-            disabled={saving || (cashDiff !== 0 && !notes.trim())}
+            disabled={saving || uploadingPhoto || !envelopePhotoUrl || (cashDiff !== 0 && !notes.trim())}
             onClick={() => void handleSaveShift(false)}
             variant="outline"
             className="h-12 px-4 border-blue-300 text-blue-800 font-bold"
@@ -562,7 +741,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           </Button>
           <Button
             type="button"
-            disabled={saving || (cashDiff !== 0 && !notes.trim())}
+            disabled={saving || uploadingPhoto || !envelopePhotoUrl || (cashDiff !== 0 && !notes.trim())}
             onClick={() => void handleSaveShift(true)}
             className="h-12 px-5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold"
           >

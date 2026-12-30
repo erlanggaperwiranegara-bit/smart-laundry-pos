@@ -5,6 +5,7 @@ import {
   Banknote,
   Building2,
   Calendar,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -34,6 +35,14 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { formatShiftDateIndoWIB } from '@/utils/shiftClosingHelpers';
 import {
   ManagerResolveMismatchModal,
   ManagerReviewApprovalModal,
@@ -103,6 +112,11 @@ export const OwnerManagerDashboard: React.FC = () => {
     isBulk: boolean;
   } | null>(null);
   const [resolveMismatchOrder, setResolveMismatchOrder] = useState<LaundryOrder88 | null>(null);
+  const [shiftPhotoPreview, setShiftPhotoPreview] = useState<{
+    url: string;
+    title: string;
+    subtitle: string;
+  } | null>(null);
   const [reviewApprovalTarget, setReviewApprovalTarget] = useState<{
     order: LaundryOrder88;
     decision: 'approve' | 'reject';
@@ -1208,22 +1222,49 @@ export const OwnerManagerDashboard: React.FC = () => {
                       {sc.branch_code}
                     </Badge>
                     <span className="font-extrabold text-slate-900">{sc.branch_name}</span>
+                    <Badge variant="outline" className="bg-white font-bold text-slate-700 text-xs">
+                      {formatShiftDateIndoWIB(sc.closed_at)}
+                    </Badge>
                     <span className="text-xs text-slate-600">
                       • Kasir: <b>{sc.cashier_name}</b> ({formatTimeID(sc.clock_in_at)} –{' '}
                       {formatTimeID(sc.closed_at)})
                     </span>
                   </div>
-                  <Badge
-                    className={
-                      sc.cash_diff === 0
-                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold'
-                        : 'bg-red-100 text-red-800 border border-red-300 font-bold'
-                    }
-                  >
-                    {sc.cash_diff === 0
-                      ? 'Laci Cocok (Selisih Rp 0)'
-                      : `Selisih Laci: ${sc.cash_diff > 0 ? '+' : '-'}${formatRp(Math.abs(sc.cash_diff))}`}
-                  </Badge>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {sc.envelope_photo_url ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setShiftPhotoPreview({
+                            url: sc.envelope_photo_url!,
+                            title: `Foto Amplop Tutup Kasir — ${sc.branch_code} (${formatShiftDateIndoWIB(sc.closed_at)})`,
+                            subtitle: `Kasir: ${sc.cashier_name} (${formatTimeID(sc.clock_in_at)} – ${formatTimeID(sc.closed_at)})`,
+                          })
+                        }
+                        className="h-8 bg-blue-50 border-blue-300 text-blue-800 hover:bg-blue-100 font-bold text-xs gap-1"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        Foto Amplop
+                      </Button>
+                    ) : (
+                      <Badge variant="outline" className="bg-white text-slate-500 text-[11px]">
+                        Shift Lama • Tanpa Foto
+                      </Badge>
+                    )}
+                    <Badge
+                      className={
+                        sc.cash_diff === 0
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold'
+                          : 'bg-red-100 text-red-800 border border-red-300 font-bold'
+                      }
+                    >
+                      {sc.cash_diff === 0
+                        ? 'Laci Cocok (Selisih Rp 0)'
+                        : `Selisih Laci: ${sc.cash_diff > 0 ? '+' : '-'}${formatRp(Math.abs(sc.cash_diff))}`}
+                    </Badge>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
@@ -1317,6 +1358,46 @@ export const OwnerManagerDashboard: React.FC = () => {
           refreshAll();
         }}
       />
+
+      {/* Shift Envelope Photo Preview Dialog */}
+      <Dialog open={!!shiftPhotoPreview} onOpenChange={(o) => !o && setShiftPhotoPreview(null)}>
+        <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <Camera className="h-5 w-5 text-blue-600" />
+              {shiftPhotoPreview?.title}
+            </DialogTitle>
+            <DialogDescription>{shiftPhotoPreview?.subtitle}</DialogDescription>
+          </DialogHeader>
+          {shiftPhotoPreview && (
+            <div className="space-y-3">
+              <div className="rounded-xl overflow-hidden border bg-slate-950/5 flex items-center justify-center">
+                <img
+                  src={shiftPhotoPreview.url}
+                  alt={shiftPhotoPreview.title}
+                  className="max-h-[68vh] w-auto object-contain"
+                />
+              </div>
+              {!shiftPhotoPreview.url.startsWith('data:') && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      window.open(shiftPhotoPreview.url, '_blank', 'noopener,noreferrer')
+                    }
+                    className="font-bold gap-1.5"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    Buka di Tab Baru
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

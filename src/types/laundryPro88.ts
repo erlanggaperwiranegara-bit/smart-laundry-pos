@@ -275,6 +275,8 @@ export interface ShiftClosingReport88 {
   opening_cash?: number;
   cash_sales?: number;
   cash_drawer_expenses?: number;
+  kasbon_cash_drawer?: number;
+  kasbon_void_returns?: number;
   cash_refunds?: number;
   non_cash_refunds?: number;
   cash_expected: number;
@@ -286,6 +288,7 @@ export interface ShiftClosingReport88 {
   grand_total: number;
   unpaid_receivables: number;
   notes?: string;
+  envelope_photo_url?: string | null;
 }
 
 export type ServiceCategoryGroup88 =
