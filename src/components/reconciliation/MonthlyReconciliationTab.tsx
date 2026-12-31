@@ -51,6 +51,7 @@ import {
 import { formatRp, isOwnerRole } from '@/types/laundryPro88';
 import type {
   CustomBankDeposit,
+  DepositEnvelopeBalanceSummary,
   MonthlyReconciliationLiveRow,
 } from '@/types/monthlyReconciliation';
 import {
@@ -64,6 +65,7 @@ import {
   formatUploadTimeWib,
   formatVarianceText,
   isBackdatedDeposit,
+  summarizeMonthEnvelopeFlow,
 } from '@/utils/monthlyReconciliationHelpers';
 import { formatDateIndoShort } from '@/utils/warehouseHelpers';
 
@@ -201,6 +203,11 @@ export const MonthlyReconciliationTab: React.FC = () => {
       return (depRes.data || []).map((d: any) => ({
         ...d,
         total_amount: Number(d.total_amount || 0),
+        actual_bank_amount: Number(d.actual_bank_amount ?? d.total_amount ?? 0),
+        envelope_used_amount: Number(d.envelope_used_amount || 0),
+        envelope_usage_type: d.envelope_usage_type || null,
+        envelope_usage_note: d.envelope_usage_note || null,
+        deposit_kind: d.deposit_kind || 'BRANCH_DEPOSIT',
         items: (d.custom_bank_deposit_items || []).map((it: any) => ({
           ...it,
           amount: Number(it.amount || 0),
@@ -210,6 +217,30 @@ export const MonthlyReconciliationTab: React.FC = () => {
       }));
     },
   });
+
+  // 3. Global Envelope Pool Balance (Cabang vs Aktual Masuk BCA vs Sisa Amplop)
+  const { data: envelopeBalance, refetch: refetchEnvelopeBalance } = useQuery({
+    queryKey: ['deposit-envelope-balance'],
+    queryFn: async (): Promise<DepositEnvelopeBalanceSummary | null> => {
+      const { data, error } = await (supabase as any).rpc('get_deposit_envelope_balance');
+      if (error || !data) return null;
+      return {
+        verified_balance: Number(data.verified_balance || 0),
+        pending_delta: Number(data.pending_delta || 0),
+        projected_balance: Number(data.projected_balance || 0),
+        pending_usage_count: Number(data.pending_usage_count || 0),
+        pending_usage_amount: Number(data.pending_usage_amount || 0),
+        pending_kasbon_count: Number(data.pending_kasbon_count || 0),
+        pending_kasbon_amount: Number(data.pending_kasbon_amount || 0),
+        by_staff: Array.isArray(data.by_staff) ? data.by_staff : [],
+      };
+    },
+  });
+
+  const monthEnvelopeFlow = useMemo(
+    () => summarizeMonthEnvelopeFlow(verifiedDeposits),
+    [verifiedDeposits]
+  );
 
   const openBranchModal = (row: MonthlyReconciliationLiveRow) => {
     setActiveRow(row);
@@ -418,6 +449,7 @@ export const MonthlyReconciliationTab: React.FC = () => {
               onClick={() => {
                 void refetchSummary();
                 void refetchDeposits();
+                void refetchEnvelopeBalance();
               }}
               disabled={isRefetching}
               className="h-11 rounded-xl font-bold"
@@ -450,6 +482,58 @@ export const MonthlyReconciliationTab: React.FC = () => {
             Update real-time dari POS, Pengeluaran Laci, Kasbon Laci, &amp; Setoran Verified
           </span>
         </div>
+
+        {/* Ringkasan Kontrol Amplop Pusat (Cabang vs Aktual Masuk BCA) */}
+        <Card className="rounded-2xl border-2 border-blue-200 bg-blue-50/50 shadow-sm">
+          <CardContent className="p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <span className="text-xs font-black uppercase tracking-wide text-blue-900 flex items-center gap-1.5">
+                <Landmark className="h-4 w-4 text-blue-700" />
+                Kontrol Amplop Setoran Pusat ({formatPeriodLabel(selectedMonth, selectedYear)} • Verified)
+              </span>
+              {envelopeBalance && (
+                <Badge className="bg-slate-900 text-white text-xs font-extrabold">
+                  Saldo Mengendap di Amplop Saat Ini: {formatRp(envelopeBalance.verified_balance)}
+                </Badge>
+              )}
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded-xl bg-white border border-blue-200 p-2.5">
+                <span className="text-slate-500 block">Total Diambil dari Cabang</span>
+                <b className="text-sm font-black text-slate-900">
+                  {formatRp(monthEnvelopeFlow.totalBranchDeposited)}
+                </b>
+              </div>
+              <div className="rounded-xl bg-white border border-emerald-200 p-2.5">
+                <span className="text-slate-500 block">Aktual Masuk Rekening BCA</span>
+                <b className="text-sm font-black text-emerald-800">
+                  {formatRp(monthEnvelopeFlow.totalActualBankIn)}
+                </b>
+              </div>
+              <div className="rounded-xl bg-white border border-rose-200 p-2.5">
+                <span className="text-slate-500 block">Dipakai dari Amplop (Kasbon/dll)</span>
+                <b className="text-sm font-black text-rose-700">
+                  {formatRp(monthEnvelopeFlow.totalEnvelopeUsed)}
+                </b>
+                {monthEnvelopeFlow.totalKasbonUsed > 0 && (
+                  <span className="block text-[10px] text-rose-600 font-bold">
+                    Kasbon: {formatRp(monthEnvelopeFlow.totalKasbonUsed)}
+                  </span>
+                )}
+              </div>
+              <div className="rounded-xl bg-white border border-amber-300 p-2.5">
+                <span className="text-slate-500 block">Selisih Amplop Bulan Ini</span>
+                <b className="text-sm font-black text-amber-900">
+                  {monthEnvelopeFlow.netMonthEnvelopeDelta >= 0 ? '+' : '-'}
+                  {formatRp(Math.abs(monthEnvelopeFlow.netMonthEnvelopeDelta))}
+                </b>
+                <span className="block text-[10px] text-slate-500">
+                  Cabang = BCA + Dipakai + Selisih
+                </span>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
           {summaryRows.map((row) => {

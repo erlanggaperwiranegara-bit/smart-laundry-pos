@@ -1,7 +1,10 @@
 import type ExcelJS from 'exceljs';
-import type {
-  CustomBankDeposit,
-  MonthlyReconciliationLiveRow,
+import {
+  ENVELOPE_USAGE_LABELS,
+  type CustomBankDeposit,
+  type DepositKind,
+  type EnvelopeUsageType,
+  type MonthlyReconciliationLiveRow,
 } from '@/types/monthlyReconciliation';
 
 export const MONTH_LABELS_ID = [
@@ -127,6 +130,169 @@ export function formatVarianceText(variance: number | null | undefined): {
   if (v === 0) return { label: 'Klop (Rp 0)', tone: 'match' };
   if (v < 0) return { label: `Kurang -Rp ${Math.abs(v).toLocaleString('id-ID')}`, tone: 'short' };
   return { label: `Lebih +Rp ${v.toLocaleString('id-ID')}`, tone: 'over' };
+}
+
+/**
+ * Menghitung perubahan saldo amplop dari satu transaksi setoran:
+ * positif (+) = uang mengendap bertambah (mis. receh/lecek ditolak ATM),
+ * negatif (-) = sisa amplop lama ikut tersetor ke bank atau dipakai (Kasbon/dll).
+ */
+export function computeDepositEnvelopeDelta(params: {
+  branchSubtotal: number;
+  actualBankAmount: number;
+  envelopeUsedAmount?: number;
+}): number {
+  return Math.round(
+    Number(params.branchSubtotal || 0) -
+      Number(params.actualBankAmount || 0) -
+      Number(params.envelopeUsedAmount || 0)
+  );
+}
+
+export interface DepositEnvelopeValidationResult {
+  valid: boolean;
+  error: string | null;
+  warning: string | null;
+  envelopeDelta: number;
+  projectedBalance: number;
+}
+
+export function validateDepositEnvelopeAmounts(params: {
+  depositKind: DepositKind;
+  branchSubtotal: number;
+  actualBankAmount: number;
+  envelopeUsedAmount: number;
+  availableEnvelopeBalance: number;
+  envelopeUsageType: EnvelopeUsageType | null;
+  envelopeUsageNote: string;
+}): DepositEnvelopeValidationResult {
+  const subtotal = Math.max(0, Math.round(Number(params.branchSubtotal || 0)));
+  const actual = Math.round(Number(params.actualBankAmount || 0));
+  const used = Math.round(Number(params.envelopeUsedAmount || 0));
+  const avail = Math.max(0, Math.round(Number(params.availableEnvelopeBalance || 0)));
+
+  const envelopeDelta = computeDepositEnvelopeDelta({
+    branchSubtotal: subtotal,
+    actualBankAmount: actual,
+    envelopeUsedAmount: used,
+  });
+  const projectedBalance = Math.round(Number(params.availableEnvelopeBalance || 0) + envelopeDelta);
+
+  if (actual < 0) {
+    return {
+      valid: false,
+      error: 'Nominal aktual masuk rekening BCA tidak boleh negatif.',
+      warning: null,
+      envelopeDelta,
+      projectedBalance,
+    };
+  }
+  if (used < 0) {
+    return {
+      valid: false,
+      error: 'Nominal pemakaian sisa amplop tidak boleh negatif.',
+      warning: null,
+      envelopeDelta,
+      projectedBalance,
+    };
+  }
+  if (params.depositKind === 'BRANCH_DEPOSIT' && subtotal <= 0) {
+    return {
+      valid: false,
+      error: 'Isi minimal 1 nominal cabang lebih dari Rp 0.',
+      warning: null,
+      envelopeDelta,
+      projectedBalance,
+    };
+  }
+  if (params.depositKind === 'ENVELOPE_SETTLEMENT' && actual + used <= 0) {
+    return {
+      valid: false,
+      error: 'Isi nominal setor ke BCA atau nominal pemakaian sisa amplop lebih dari Rp 0.',
+      warning: null,
+      envelopeDelta,
+      projectedBalance,
+    };
+  }
+  if (used > 0) {
+    if (!params.envelopeUsageType) {
+      return {
+        valid: false,
+        error: 'Pilih keperluan pemakaian sisa amplop terlebih dahulu.',
+        warning: null,
+        envelopeDelta,
+        projectedBalance,
+      };
+    }
+    if (params.envelopeUsageNote.trim().length < 3) {
+      return {
+        valid: false,
+        error: 'Keterangan pemakaian sisa amplop wajib diisi minimal 3 karakter.',
+        warning: null,
+        envelopeDelta,
+        projectedBalance,
+      };
+    }
+  }
+  if (actual + used > subtotal + avail) {
+    return {
+      valid: false,
+      error: `Total masuk BCA + pemakaian amplop (Rp ${(actual + used).toLocaleString('id-ID')}) melebihi total uang cabang + saldo amplop tersedia (Rp ${(subtotal + avail).toLocaleString('id-ID')}).`,
+      warning: null,
+      envelopeDelta,
+      projectedBalance,
+    };
+  }
+
+  let warning: string | null = null;
+  if (used > 0 && params.envelopeUsageType === 'KASBON') {
+    warning = `Owner akan menerima notifikasi peringatan bahwa Rp ${used.toLocaleString('id-ID')} dari sisa amplop dipakai untuk Kasbon Karyawan.`;
+  } else if (envelopeDelta > 500000) {
+    warning = `Sisa uang tidak tersetor cukup besar (Rp ${envelopeDelta.toLocaleString('id-ID')}). Pastikan nominal struk BCA sudah benar & tulis alasannya di catatan.`;
+  }
+
+  return {
+    valid: true,
+    error: null,
+    warning,
+    envelopeDelta,
+    projectedBalance,
+  };
+}
+
+export function summarizeMonthEnvelopeFlow(deposits: CustomBankDeposit[]): {
+  totalBranchDeposited: number;
+  totalActualBankIn: number;
+  totalEnvelopeUsed: number;
+  totalKasbonUsed: number;
+  netMonthEnvelopeDelta: number;
+} {
+  return deposits.reduce(
+    (acc, d) => {
+      const sub = Number(d.total_amount || 0);
+      const actual = Number(d.actual_bank_amount ?? d.total_amount ?? 0);
+      const used = Number(d.envelope_used_amount || 0);
+      acc.totalBranchDeposited += sub;
+      acc.totalActualBankIn += actual;
+      acc.totalEnvelopeUsed += used;
+      if (used > 0 && d.envelope_usage_type === 'KASBON') {
+        acc.totalKasbonUsed += used;
+      }
+      acc.netMonthEnvelopeDelta += computeDepositEnvelopeDelta({
+        branchSubtotal: sub,
+        actualBankAmount: actual,
+        envelopeUsedAmount: used,
+      });
+      return acc;
+    },
+    {
+      totalBranchDeposited: 0,
+      totalActualBankIn: 0,
+      totalEnvelopeUsed: 0,
+      totalKasbonUsed: 0,
+      netMonthEnvelopeDelta: 0,
+    }
+  );
 }
 
 async function loadExcelJS(): Promise<typeof ExcelJS> {
@@ -274,7 +440,11 @@ export async function exportMonthlyReconciliationToExcel(params: {
     'Tanggal Mundur?',
     'Cabang',
     'Nominal Cabang',
-    'Total Struk ATM',
+    'Subtotal Cabang',
+    'Aktual Masuk BCA',
+    'Dipakai dari Amplop',
+    'Keperluan Amplop',
+    'Perubahan Saldo Amplop',
     'Penginput',
     'Diverifikasi Oleh',
     'Catatan',
@@ -284,24 +454,49 @@ export async function exportMonthlyReconciliationToExcel(params: {
 
   for (const dep of verifiedDeposits) {
     const backdated = isBackdatedDeposit(dep.deposit_date, dep.created_at);
-    const items = dep.items?.length ? dep.items : [{ branch_id: '', branch_code: '-', branch_name: '-', amount: dep.total_amount }];
+    const actualBank = Number(dep.actual_bank_amount ?? dep.total_amount ?? 0);
+    const usedAmt = Number(dep.envelope_used_amount || 0);
+    const envDelta = computeDepositEnvelopeDelta({
+      branchSubtotal: dep.total_amount,
+      actualBankAmount: actualBank,
+      envelopeUsedAmount: usedAmt,
+    });
+    const usageLabel =
+      usedAmt > 0 && dep.envelope_usage_type
+        ? `${ENVELOPE_USAGE_LABELS[dep.envelope_usage_type]}${dep.envelope_usage_note ? `: ${dep.envelope_usage_note}` : ''}`
+        : '-';
+    const items = dep.items?.length
+      ? dep.items
+      : [
+          {
+            branch_id: '',
+            branch_code: '-',
+            branch_name:
+              dep.deposit_kind === 'ENVELOPE_SETTLEMENT' ? 'Penyelesaian Sisa Amplop' : '-',
+            amount: dep.total_amount,
+          },
+        ];
     for (const it of items) {
       const row = s2.addRow([
         dep.deposit_date,
         formatUploadTimeWib(dep.created_at),
         backdated ? 'Ya (Tanggal Mundur)' : 'Tidak',
-        `${(it.branch_name || '-').replace('Laundry Pro 88 - ', '')}${it.branch_code ? ` (${it.branch_code})` : ''}`,
+        `${(it.branch_name || '-').replace('Laundry Pro 88 - ', '')}${it.branch_code && it.branch_code !== '-' ? ` (${it.branch_code})` : ''}`,
         Number(it.amount || 0),
         Number(dep.total_amount || 0),
+        actualBank,
+        usedAmt,
+        usageLabel,
+        envDelta,
         dep.created_by_name,
         dep.verified_by_name || '-',
         dep.notes || '-',
         dep.receipt_image_url || '-',
       ]);
-      row.getCell(5).numFmt = rpFmt;
-      row.getCell(5).alignment = { horizontal: 'right' };
-      row.getCell(6).numFmt = rpFmt;
-      row.getCell(6).alignment = { horizontal: 'right' };
+      for (const c of [5, 6, 7, 8, 10]) {
+        row.getCell(c).numFmt = rpFmt;
+        row.getCell(c).alignment = { horizontal: 'right' };
+      }
     }
   }
 
@@ -309,9 +504,13 @@ export async function exportMonthlyReconciliationToExcel(params: {
     { width: 22 },
     { width: 20 },
     { width: 18 },
+    { width: 22 },
+    { width: 16 },
+    { width: 16 },
+    { width: 18 },
+    { width: 18 },
+    { width: 28 },
     { width: 20 },
-    { width: 16 },
-    { width: 16 },
     { width: 18 },
     { width: 18 },
     { width: 32 },

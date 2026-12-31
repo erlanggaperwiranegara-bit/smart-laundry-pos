@@ -2,6 +2,17 @@ export type CustomDepositStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
 
 export type ReconciliationPeriodStatus = 'OPEN' | 'CLOSED';
 
+export type DepositKind = 'BRANCH_DEPOSIT' | 'ENVELOPE_SETTLEMENT';
+
+export type EnvelopeUsageType = 'KASBON' | 'OPERASIONAL' | 'OWNER_CASH' | 'LAINNYA';
+
+export const ENVELOPE_USAGE_LABELS: Record<EnvelopeUsageType, string> = {
+  KASBON: 'Kasbon Karyawan',
+  OPERASIONAL: 'Belanja / Operasional Mendadak',
+  OWNER_CASH: 'Serah Tunai Langsung ke Owner',
+  LAINNYA: 'Keperluan Lainnya',
+};
+
 export interface CustomBankDepositItem {
   id?: string;
   deposit_id?: string;
@@ -14,7 +25,12 @@ export interface CustomBankDepositItem {
 export interface CustomBankDeposit {
   id: string;
   deposit_date: string; // YYYY-MM-DD
-  total_amount: number;
+  total_amount: number; // Subtotal uang diambil dari cabang (0 untuk ENVELOPE_SETTLEMENT)
+  actual_bank_amount: number; // Nominal aktual masuk rekening BCA sesuai struk
+  envelope_used_amount: number; // Opsional: nominal dipakai dari sisa amplop (Kasbon/Operasional/Owner Cash)
+  envelope_usage_type: EnvelopeUsageType | null;
+  envelope_usage_note: string | null;
+  deposit_kind: DepositKind;
   receipt_image_url: string | null;
   notes: string | null;
   status: CustomDepositStatus;
@@ -27,6 +43,23 @@ export interface CustomBankDeposit {
   verified_at: string | null;
   updated_at: string;
   items: CustomBankDepositItem[];
+}
+
+export interface DepositEnvelopeStaffRow {
+  staff_name: string;
+  verified_balance: number;
+  pending_delta: number;
+}
+
+export interface DepositEnvelopeBalanceSummary {
+  verified_balance: number;
+  pending_delta: number;
+  projected_balance: number;
+  pending_usage_count: number;
+  pending_usage_amount: number;
+  pending_kasbon_count: number;
+  pending_kasbon_amount: number;
+  by_staff: DepositEnvelopeStaffRow[];
 }
 
 export interface MonthlyReconciliationLiveRow {
