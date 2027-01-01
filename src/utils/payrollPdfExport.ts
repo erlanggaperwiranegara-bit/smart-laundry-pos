@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import QRCode from 'qrcode';
 import type { PayrollPeriod, PayrollSlip, PayrollSlipItem } from '@/types/payroll';
 import { PAYROLL_STATUS_LABELS } from '@/types/payroll';
 import {
@@ -18,6 +19,69 @@ export interface PayrollPdfOptions {
   paperSize?: 'a5' | 'a4';
   hideZeroRows?: boolean;
   mode?: 'download' | 'print';
+}
+
+/**
+ * Builds a deterministic, scannable digital signature verification text for the Owner QR code.
+ */
+export function buildOwnerSignatureQrPayload(params: {
+  slip: PayrollSlip;
+  period: PayrollPeriod;
+  roundedTakeHomePay: number;
+}): string {
+  const { slip, period, roundedTakeHomePay } = params;
+  const periodLabel = formatPeriodMonthYear(period.period_month, period.period_year);
+  const shortId = String(slip.id || 'SLIP').slice(0, 8).toUpperCase();
+  const signedDate = formatDateIdShort(slip.paid_at || period.finalized_at || slip.updated_at || period.end_date);
+  return [
+    'TTD SAH - LAUNDRY PRO 88',
+    'Disahkan: Owner Laundry Pro 88',
+    `Pegawai: ${slip.employee_name_snapshot} (${slip.position_label_snapshot})`,
+    ...(slip.branch_name_snapshot ? [`Cabang: ${slip.branch_name_snapshot}`] : []),
+    `Periode: ${periodLabel}`,
+    `Total Diterima: ${formatPayrollRp(roundedTakeHomePay)}`,
+    `Status: ${PAYROLL_STATUS_LABELS[slip.status]}`,
+    `Tgl: ${signedDate}`,
+    `ID Slip: ${shortId}`,
+  ].join('\n');
+}
+
+/**
+ * Draws a crisp vector QR code directly into jsPDF (no raster blur at any print DPI).
+ */
+function drawVectorQrCode(
+  doc: jsPDF,
+  payload: string,
+  x: number,
+  y: number,
+  sizeMm: number
+): void {
+  const qr = QRCode.create(payload, { errorCorrectionLevel: 'M' });
+  const moduleCount = qr.modules.size;
+  const quietModules = 2;
+  const totalModules = moduleCount + quietModules * 2;
+  const cellSize = sizeMm / totalModules;
+
+  // White quiet-zone background + subtle border for reliable camera scanning
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(x, y, sizeMm, sizeMm, 1.2, 1.2, 'FD');
+
+  doc.setFillColor(15, 23, 42); // slate-900 (high contrast)
+  const data = qr.modules.data;
+  for (let row = 0; row < moduleCount; row++) {
+    for (let col = 0; col < moduleCount; col++) {
+      if (data[row * moduleCount + col]) {
+        doc.rect(
+          x + (col + quietModules) * cellSize,
+          y + (row + quietModules) * cellSize,
+          cellSize + 0.02,
+          cellSize + 0.02,
+          'F'
+        );
+      }
+    }
+  }
 }
 
 export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
@@ -101,18 +165,14 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
 
   y += isA5 ? 18 : 21;
 
-  // Column widths
-  const colNo = isA5 ? 8 : 10;
-  const colQty = isA5 ? 16 : 20;
-  const colPrice = isA5 ? 26 : 34;
-  const colTotal = isA5 ? 28 : 36;
-  const colItem = contentWidth - colNo - colQty - colPrice - colTotal;
+  // Clean 3-column layout: No | Item | Total (Jumlah & Satuan Harga excluded per Owner instruction)
+  const colNo = isA5 ? 10 : 12;
+  const colTotal = isA5 ? 32 : 42;
+  const colItem = contentWidth - colNo - colTotal;
 
   const xNo = marginX;
   const xItem = xNo + colNo;
-  const xQty = xItem + colItem;
-  const xPrice = xQty + colQty;
-  const xTotal = xPrice + colPrice;
+  const xTotal = xItem + colItem;
 
   const ensureSpace = (neededMm: number) => {
     if (y + neededMm > pageHeight - 12) {
@@ -129,17 +189,15 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
     doc.text(sectionTitle, marginX, y);
     y += 2;
 
-    const rowH = isA5 ? 6.2 : 7.2;
+    const rowH = isA5 ? 6.4 : 7.4;
     doc.setFillColor(headerRgb[0], headerRgb[1], headerRgb[2]);
     doc.rect(marginX, y, contentWidth, rowH, 'F');
     doc.setTextColor(255, 255, 255);
-    doc.setFontSize(isA5 ? 7.3 : 8.5);
+    doc.setFontSize(isA5 ? 7.5 : 8.8);
     const textY = y + rowH - (isA5 ? 2 : 2.3);
-    doc.text('No', xNo + 2, textY);
-    doc.text('Item', xItem + 2, textY);
-    doc.text('Jumlah', xQty + colQty - 2, textY, { align: 'right' });
-    doc.text('Satuan Harga', xPrice + colPrice - 2, textY, { align: 'right' });
-    doc.text('Total', xTotal + colTotal - 2, textY, { align: 'right' });
+    doc.text('No', xNo + 2.5, textY);
+    doc.text('Item', xItem + 2.5, textY);
+    doc.text('Total', xTotal + colTotal - 2.5, textY, { align: 'right' });
     y += rowH;
   };
 
@@ -155,15 +213,15 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
 
   // A. PENDAPATAN
   drawTableHeader('A. PENDAPATAN', [29, 78, 216]);
-  const rowH = isA5 ? 5.8 : 6.8;
+  const rowH = isA5 ? 6 : 7;
 
   if (earnings.length === 0) {
     doc.setDrawColor(226, 232, 240);
     doc.rect(marginX, y, contentWidth, rowH);
     doc.setFont('helvetica', 'italic');
-    doc.setFontSize(isA5 ? 7.3 : 8.5);
+    doc.setFontSize(isA5 ? 7.5 : 8.8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Tidak ada item pendapatan', xItem + 2, y + rowH - 2);
+    doc.text('Tidak ada item pendapatan', xItem + 2.5, y + rowH - 2);
     y += rowH;
   } else {
     earnings.forEach((it, idx) => {
@@ -177,21 +235,20 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
 
       const sub = computeItemSubtotal(it);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(isA5 ? 7.3 : 8.5);
+      doc.setFontSize(isA5 ? 7.8 : 9);
       doc.setTextColor(15, 23, 42);
-      const textY = y + rowH - (isA5 ? 1.8 : 2.1);
+      const textY = y + rowH - (isA5 ? 1.9 : 2.2);
 
+      const maxChars = isA5 ? 48 : 66;
       const labelTruncated =
-        it.item_label.length > (isA5 ? 30 : 40)
-          ? `${it.item_label.slice(0, isA5 ? 28 : 38)}...`
+        it.item_label.length > maxChars
+          ? `${it.item_label.slice(0, maxChars - 2)}...`
           : it.item_label;
 
-      doc.text(String(idx + 1), xNo + 2, textY);
-      doc.text(labelTruncated, xItem + 2, textY);
-      doc.text(Number(it.quantity).toLocaleString('id-ID'), xQty + colQty - 2, textY, { align: 'right' });
-      doc.text(formatPayrollRp(it.unit_price), xPrice + colPrice - 2, textY, { align: 'right' });
+      doc.text(String(idx + 1), xNo + 2.5, textY);
+      doc.text(labelTruncated, xItem + 2.5, textY);
       doc.setFont('helvetica', 'bold');
-      doc.text(formatPayrollRp(sub), xTotal + colTotal - 2, textY, { align: 'right' });
+      doc.text(formatPayrollRp(sub), xTotal + colTotal - 2.5, textY, { align: 'right' });
       y += rowH;
     });
   }
@@ -202,10 +259,12 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
   doc.setDrawColor(147, 197, 253);
   doc.rect(marginX, y, contentWidth, rowH + 0.6, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isA5 ? 7.8 : 9);
+  doc.setFontSize(isA5 ? 8 : 9.2);
   doc.setTextColor(30, 58, 138);
-  doc.text('Total Gaji', xItem + 2, y + rowH - 1.6);
-  doc.text(formatPayrollRp(totals.grossSalary), xTotal + colTotal - 2, y + rowH - 1.6, { align: 'right' });
+  doc.text('Total Gaji', xItem + 2.5, y + rowH - 1.7);
+  doc.text(formatPayrollRp(totals.grossSalary), xTotal + colTotal - 2.5, y + rowH - 1.7, {
+    align: 'right',
+  });
   y += rowH + 5;
 
   // B. POTONGAN
@@ -214,9 +273,9 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
     doc.setDrawColor(226, 232, 240);
     doc.rect(marginX, y, contentWidth, rowH);
     doc.setFont('helvetica', 'italic');
-    doc.setFontSize(isA5 ? 7.3 : 8.5);
+    doc.setFontSize(isA5 ? 7.5 : 8.8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Tidak ada potongan', xItem + 2, y + rowH - 2);
+    doc.text('Tidak ada potongan', xItem + 2.5, y + rowH - 2);
     y += rowH;
   } else {
     deductions.forEach((it, idx) => {
@@ -230,17 +289,21 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
 
       const sub = computeItemSubtotal(it);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(isA5 ? 7.3 : 8.5);
+      doc.setFontSize(isA5 ? 7.8 : 9);
       doc.setTextColor(15, 23, 42);
-      const textY = y + rowH - (isA5 ? 1.8 : 2.1);
+      const textY = y + rowH - (isA5 ? 1.9 : 2.2);
 
-      doc.text(String(idx + 1), xNo + 2, textY);
-      doc.text(it.item_label, xItem + 2, textY);
-      doc.text(Number(it.quantity).toLocaleString('id-ID'), xQty + colQty - 2, textY, { align: 'right' });
-      doc.text(formatPayrollRp(it.unit_price), xPrice + colPrice - 2, textY, { align: 'right' });
+      const maxChars = isA5 ? 48 : 66;
+      const labelTruncated =
+        it.item_label.length > maxChars
+          ? `${it.item_label.slice(0, maxChars - 2)}...`
+          : it.item_label;
+
+      doc.text(String(idx + 1), xNo + 2.5, textY);
+      doc.text(labelTruncated, xItem + 2.5, textY);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(190, 18, 60);
-      doc.text(`-${formatPayrollRp(sub)}`, xTotal + colTotal - 2, textY, { align: 'right' });
+      doc.text(`-${formatPayrollRp(sub)}`, xTotal + colTotal - 2.5, textY, { align: 'right' });
       y += rowH;
     });
   }
@@ -251,15 +314,18 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
   doc.setDrawColor(253, 164, 175);
   doc.rect(marginX, y, contentWidth, rowH + 0.6, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(isA5 ? 7.8 : 9);
+  doc.setFontSize(isA5 ? 8 : 9.2);
   doc.setTextColor(159, 18, 57);
-  doc.text('Total Potongan', xItem + 2, y + rowH - 1.6);
-  doc.text(`-${formatPayrollRp(totals.totalDeductions)}`, xTotal + colTotal - 2, y + rowH - 1.6, { align: 'right' });
+  doc.text('Total Potongan', xItem + 2.5, y + rowH - 1.7);
+  doc.text(`-${formatPayrollRp(totals.totalDeductions)}`, xTotal + colTotal - 2.5, y + rowH - 1.7, {
+    align: 'right',
+  });
   y += rowH + 6;
 
   // Final Summary Box (JUMLAH / DIGENAPIN)
   const summaryBoxH = totals.roundingDiff !== 0 ? (isA5 ? 22 : 26) : (isA5 ? 14 : 17);
-  ensureSpace(summaryBoxH + 22);
+  const sigBlockHeight = isA5 ? 38 : 46;
+  ensureSpace(summaryBoxH + sigBlockHeight);
 
   doc.setFillColor(6, 78, 59); // emerald-900
   doc.roundedRect(marginX, y, contentWidth, summaryBoxH, 2.5, 2.5, 'F');
@@ -279,16 +345,22 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(isA5 ? 10 : 12.5);
     doc.text('JUMLAH / DIGENAPIN', marginX + 4, y + (isA5 ? 17 : 20.5));
-    doc.text(formatPayrollRp(totals.roundedTakeHomePay), pageWidth - marginX - 4, y + (isA5 ? 17 : 20.5), {
-      align: 'right',
-    });
+    doc.text(
+      formatPayrollRp(totals.roundedTakeHomePay),
+      pageWidth - marginX - 4,
+      y + (isA5 ? 17 : 20.5),
+      { align: 'right' }
+    );
   } else {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(isA5 ? 10 : 12.5);
     doc.text('JUMLAH / DIGENAPIN', marginX + 4, y + (isA5 ? 9 : 11));
-    doc.text(formatPayrollRp(totals.roundedTakeHomePay), pageWidth - marginX - 4, y + (isA5 ? 9 : 11), {
-      align: 'right',
-    });
+    doc.text(
+      formatPayrollRp(totals.roundedTakeHomePay),
+      pageWidth - marginX - 4,
+      y + (isA5 ? 9 : 11),
+      { align: 'right' }
+    );
   }
   y += summaryBoxH + 5;
 
@@ -301,23 +373,47 @@ export function exportPayrollSlipToPdf(options: PayrollPdfOptions): void {
     y += 6;
   }
 
-  // Signature Footer
-  ensureSpace(20);
-  const sigY = Math.max(y + 4, pageHeight - 24);
+  // Signature Footer with Vector Owner Digital-Signature QR Code ("Barcode TTD Owner")
+  ensureSpace(sigBlockHeight);
+  const qrSize = isA5 ? 20 : 25;
+  const sigTopY = Math.max(y + 4, pageHeight - sigBlockHeight - 2);
+  const leftCenterX = marginX + (isA5 ? 23 : 28);
+  const rightCenterX = pageWidth - marginX - (isA5 ? 23 : 28);
+  const lineHalfW = isA5 ? 19 : 23;
+  const lineY = sigTopY + 5 + qrSize + 2;
+
   doc.setTextColor(71, 85, 105);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(isA5 ? 7.2 : 8.5);
-  doc.text('Disiapkan oleh,', marginX + 8, sigY);
-  doc.text('Diterima oleh,', pageWidth - marginX - 32, sigY);
+  doc.setFontSize(isA5 ? 7.5 : 8.8);
+  doc.text('Disiapkan & disahkan oleh,', leftCenterX, sigTopY, { align: 'center' });
+  doc.text('Diterima oleh,', rightCenterX, sigTopY, { align: 'center' });
 
+  // Owner QR Code Signature
+  const qrPayload = buildOwnerSignatureQrPayload({
+    slip,
+    period,
+    roundedTakeHomePay: totals.roundedTakeHomePay,
+  });
+  drawVectorQrCode(doc, qrPayload, leftCenterX - qrSize / 2, sigTopY + 3.5, qrSize);
+
+  // Signature lines
   doc.setDrawColor(148, 163, 184);
-  doc.line(marginX + 4, sigY + 12, marginX + 40, sigY + 12);
-  doc.line(pageWidth - marginX - 40, sigY + 12, pageWidth - marginX - 4, sigY + 12);
+  doc.line(leftCenterX - lineHalfW, lineY, leftCenterX + lineHalfW, lineY);
+  doc.line(rightCenterX - lineHalfW, lineY, rightCenterX + lineHalfW, lineY);
 
+  // Names
   doc.setFont('helvetica', 'bold');
+  doc.setFontSize(isA5 ? 7.8 : 9);
   doc.setTextColor(15, 23, 42);
-  doc.text('Owner Laundry Pro 88', marginX + 6, sigY + 16);
-  doc.text(slip.employee_name_snapshot, pageWidth - marginX - 38, sigY + 16);
+  doc.text('Owner Laundry Pro 88', leftCenterX, lineY + 4.2, { align: 'center' });
+  doc.text(slip.employee_name_snapshot, rightCenterX, lineY + 4.2, { align: 'center' });
+
+  // Tiny digital verification caption under Owner name
+  const shortId = String(slip.id || 'SLIP').slice(0, 8).toUpperCase();
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(isA5 ? 6 : 6.8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`TTD Digital QR • ID: ${shortId}`, leftCenterX, lineY + 7.6, { align: 'center' });
 
   const safeEmp = slip.employee_name_snapshot.replace(/[^a-zA-Z0-9_-]+/g, '_');
   const ym = `${period.period_year}-${String(period.period_month).padStart(2, '0')}`;
