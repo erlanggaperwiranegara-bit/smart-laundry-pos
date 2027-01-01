@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Shirt,
   Sparkles,
+  Truck,
   UserCheck,
   UserCog,
   Zap,
@@ -59,6 +60,7 @@ import {
   resolveOrderParentRack,
   resolveUnitDisplayCategory,
 } from '@/utils/productionUnitsHelpers';
+import { isOrderDelivery } from '@/utils/orderRouting';
 
 interface ProductionQueueBoardProps {
   orders: LaundryOrder88[];
@@ -218,7 +220,7 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
   }, [branchUnits]);
 
   // Active production orders (dryer_done or ironing) with their work units
-  const orderCards = useMemo(() => {
+  const allActiveOrderCards = useMemo(() => {
     return orders
       .filter((o) => {
         if (o.execution_status !== 'dryer_done' && o.execution_status !== 'ironing') return false;
@@ -237,6 +239,7 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
         const isExpress = (order.order_items || []).some((it) =>
           /(express|ekspres|kilat)/i.test(it.service_name || '')
         );
+        const isDelivery = isOrderDelivery(order);
         const categories = new Set(units.map((u) => resolveUnitDisplayCategory(u)));
         return {
           order,
@@ -246,12 +249,23 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
           myActiveCount,
           parentRack,
           isExpress,
+          isDelivery,
           categories,
         };
-      })
+      });
+  }, [orders, unitsByOrderId, staffId]);
+
+  const deliveryOrderCount = useMemo(
+    () => allActiveOrderCards.filter((c) => c.isDelivery).length,
+    [allActiveOrderCards]
+  );
+
+  const orderCards = useMemo(() => {
+    return allActiveOrderCards
       .filter((card) => {
         if (categoryFilter === 'ALL') return true;
         if (categoryFilter === 'MINE') return card.myActiveCount > 0;
+        if (categoryFilter === 'DELIVERY') return card.isDelivery;
         return card.categories.has(categoryFilter);
       })
       .sort((a, b) => {
@@ -268,7 +282,7 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
           : Infinity;
         return aEst - bEst;
       });
-  }, [orders, unitsByOrderId, staffId, categoryFilter]);
+  }, [allActiveOrderCards, categoryFilter]);
 
   const myActiveUnitsCount = useMemo(
     () =>
@@ -527,6 +541,7 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
               { id: 'Kiloan', label: 'Kiloan' },
               { id: 'Satuan', label: 'Satuan & Sprei' },
               { id: 'Sepatu & Tas', label: 'Sepatu & Tas' },
+              { id: 'DELIVERY', label: `Delivery Pick-Up (${deliveryOrderCount})` },
               { id: 'MINE', label: `Sedang Saya Kerjakan (${myActiveUnitsCount})` },
             ] as Array<{ id: ProductionCategoryFilter; label: string }>
           ).map((f) => (
@@ -536,8 +551,15 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
               size="sm"
               variant={categoryFilter === f.id ? 'default' : 'outline'}
               onClick={() => setCategoryFilter(f.id)}
-              className="h-9 px-3 text-xs font-extrabold rounded-xl"
+              className={`h-9 px-3 text-xs font-extrabold rounded-xl ${
+                f.id === 'DELIVERY' && categoryFilter !== 'DELIVERY' && deliveryOrderCount > 0
+                  ? 'border-orange-400 text-orange-800 bg-orange-50 hover:bg-orange-100'
+                  : f.id === 'DELIVERY' && categoryFilter === 'DELIVERY'
+                    ? 'bg-orange-600 hover:bg-orange-700 text-white'
+                    : ''
+              }`}
             >
+              {f.id === 'DELIVERY' && <Truck className="h-3.5 w-3.5 mr-1" />}
               {f.label}
             </Button>
           ))}
@@ -570,7 +592,7 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
         </Card>
       ) : (
         <div className="space-y-3.5">
-          {orderCards.map(({ order, units, completedCount, pendingCount, parentRack, isExpress }) => {
+          {orderCards.map(({ order, units, completedCount, pendingCount, parentRack, isExpress, isDelivery }) => {
             const code = getOrderDisplayCode(order);
             const isOverdue =
               order.estimated_completion &&
@@ -585,7 +607,9 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
                     ? 'border-amber-400'
                     : isOverdue
                       ? 'border-rose-300'
-                      : 'border-slate-200'
+                      : isDelivery
+                        ? 'border-orange-400'
+                        : 'border-slate-200'
                 }`}
               >
                 <CardContent className="p-3.5 sm:p-4 space-y-3">
@@ -599,6 +623,12 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
                         <span className="font-extrabold text-sm sm:text-base text-slate-900">
                           {order.customer_name}
                         </span>
+                        {isDelivery && (
+                          <Badge className="bg-orange-600 text-white border border-orange-700 font-black text-[11px] gap-1">
+                            <Truck className="h-3 w-3" />
+                            DELIVERY PICK-UP
+                          </Badge>
+                        )}
                         {isExpress && (
                           <Badge className="bg-amber-500 text-white font-black text-[11px] gap-0.5">
                             <Zap className="h-3 w-3" />
@@ -859,6 +889,16 @@ export const ProductionQueueBoard: React.FC<ProductionQueueBoardProps> = ({
               <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-bold text-emerald-900 flex items-center gap-2">
                 <MapPin className="h-4 w-4 text-emerald-700 shrink-0" />
                 Unit sebelumnya sudah di <b>{finishModal.parentRack}</b> — lokasi rak otomatis disesuaikan.
+              </div>
+            )}
+
+            {finishModal && isOrderDelivery(finishModal.order) && (
+              <div className="rounded-xl border border-orange-300 bg-orange-50 p-2.5 text-xs font-bold text-orange-950 flex items-center gap-2">
+                <Truck className="h-4 w-4 text-orange-600 shrink-0" />
+                <span>
+                  Paket <b>Delivery Pick-Up</b> — setelah disimpan ke rak, paket otomatis masuk ke
+                  daftar <b>Siap di Rak</b> Kurir Delivery.
+                </span>
               </div>
             )}
 

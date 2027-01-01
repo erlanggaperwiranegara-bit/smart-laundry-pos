@@ -5,6 +5,7 @@ export type ProductionCategoryFilter =
   | 'Kiloan'
   | 'Satuan'
   | 'Sepatu & Tas'
+  | 'DELIVERY'
   | 'MINE';
 
 export const SERVICE_COMMISSION_TYPE_OPTIONS: Array<{
