@@ -31,19 +31,34 @@ if (Capacitor.isNativePlatform()) {
 // Register service worker for PWA functionality in production builds only
 // (never in localhost dev mode, where SW caching breaks Vite HMR modules).
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  let reloadingForSwUpdate = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadingForSwUpdate) return;
+    reloadingForSwUpdate = true;
+    window.location.reload();
+  });
+
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', {
-      scope: '/'
-    })
+    navigator.serviceWorker
+      .register('/sw.js', {
+        scope: '/',
+        updateViaCache: 'none',
+      })
       .then((registration) => {
-        // Check for updates
+        // Check for a fresh SW immediately on load & whenever the app returns to foreground
+        void registration.update().catch(() => {});
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            void registration.update().catch(() => {});
+          }
+        });
+
         registration.addEventListener('updatefound', () => {
           const newWorker = registration.installing;
           if (newWorker) {
             newWorker.addEventListener('statechange', () => {
               if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                // New content is available, notify user
-                // You can show a toast/notification here
+                newWorker.postMessage({ type: 'SKIP_WAITING' });
               }
             });
           }
