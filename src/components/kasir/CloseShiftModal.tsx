@@ -2,9 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
+  Building2,
+  Calendar,
   Camera,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   ImagePlus,
   Loader2,
   MessageCircle,
@@ -22,6 +25,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -29,11 +39,22 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { supabase } from '@/integrations/supabase/client';
 import { useStore } from '@/contexts/StoreContext';
-import type { DailyRevenueSummary88 } from '@/hooks/useDailyRevenueLedger';
+import { useAuth } from '@/contexts/AuthContext';
+import {
+  useDailyRevenueLedger,
+  type DailyRevenueSummary88,
+} from '@/hooks/useDailyRevenueLedger';
 import { computeShiftTargetCash } from '@/utils/orderCancellationRefund';
 import type { KasbonRequestRow, KasbonVoidReturnRow } from '@/types/kasbon';
 import { getKasbonEffectiveAmount } from '@/utils/kasbonHelpers';
-import { uploadShiftEnvelopePhoto } from '@/utils/shiftClosingHelpers';
+import {
+  buildBackdatedShiftTimestamps,
+  formatShiftDateIndoWIB,
+  getShiftWibDateStr,
+  getTodayWibDateStr,
+  shiftWibDateStr,
+  uploadShiftEnvelopePhoto,
+} from '@/utils/shiftClosingHelpers';
 import {
   buildShiftClosingWAMessage,
   buildWhatsAppUrl,
@@ -42,8 +63,40 @@ import {
   formatTodayDateID,
   getBranchCodeByStore,
   getExpenseCategoryDisplay,
+  isAdminOrManagerRole,
+  isOwnerRole,
   type ExpenseRecord88,
 } from '@/types/laundryPro88';
+
+const EMPTY_REVENUE_SUMMARY: DailyRevenueSummary88 = {
+  cash: 0,
+  edc: 0,
+  qris: 0,
+  transfer: 0,
+  total: 0,
+  grossCash: 0,
+  grossEdc: 0,
+  grossQris: 0,
+  grossTransfer: 0,
+  grossTotal: 0,
+  cashRefunds: 0,
+  edcRefunds: 0,
+  qrisRefunds: 0,
+  transferRefunds: 0,
+  nonCashRefunds: 0,
+  totalRefunds: 0,
+  refundCount: 0,
+  paymentCount: 0,
+  todayOrderTurnover: 0,
+  todayOrderCount: 0,
+  cancelledTodayTurnover: 0,
+  cancelledTodayCount: 0,
+  previousOrdersSettledToday: 0,
+  unpaidReceivablesToday: 0,
+  unpaidCountToday: 0,
+  events: [],
+  refunds: [],
+};
 
 interface CloseShiftModalProps {
   open: boolean;
@@ -52,18 +105,12 @@ interface CloseShiftModalProps {
   storeName: string;
   cashierName: string;
   clockInAt: string | null;
-  revenue: DailyRevenueSummary88;
+  revenue?: DailyRevenueSummary88;
   ownerWhatsapp?: string | null;
+  allowBranchSwitch?: boolean;
+  initialShiftDate?: string;
   onShiftClosed?: () => void;
 }
-
-const getTodayDateStr = () => {
-  const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-};
 
 export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   open,
@@ -72,11 +119,31 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   storeName,
   cashierName,
   clockInAt,
-  revenue,
+  revenue: passedRevenue,
   ownerWhatsapp,
+  allowBranchSwitch = false,
+  initialShiftDate,
   onShiftClosed,
 }) => {
-  const { currentStore } = useStore();
+  const { currentStore, userStores } = useStore();
+  const { appRole } = useAuth();
+  const isOwner = isOwnerRole(appRole);
+  const canBackdateShift = isAdminOrManagerRole(appRole); // Strictly Owner & Manager only; Kasir locked to today!
+
+  const todayWib = useMemo(() => getTodayWibDateStr(), [open]);
+  const minAllowedDate = useMemo(
+    () => shiftWibDateStr(todayWib, isOwner ? -30 : -7),
+    [todayWib, isOwner]
+  );
+
+  const activeBranches = useMemo(
+    () => userStores.filter((s) => s.is_active !== false),
+    [userStores]
+  );
+
+  const [selectedStoreId, setSelectedStoreId] = useState(storeId);
+  const [selectedDateStr, setSelectedDateStr] = useState(todayWib);
+  const [shiftCashierName, setShiftCashierName] = useState(cashierName);
   const [openingCashInput, setOpeningCashInput] = useState('200000');
   const [cashCountedInput, setCashCountedInput] = useState('');
   const [notes, setNotes] = useState('');
@@ -88,18 +155,66 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const queryClient = useQueryClient();
 
-  const todayStr = getTodayDateStr();
-  const resolvedOwnerWa = ownerWhatsapp ?? currentStore?.store_owner_whatsapp ?? '';
+  useEffect(() => {
+    if (open) {
+      const defaultStore =
+        storeId || activeBranches[0]?.store_id || currentStore?.store_id || '';
+      setSelectedStoreId(defaultStore);
+      const nextDate =
+        canBackdateShift && initialShiftDate && initialShiftDate <= todayWib
+          ? initialShiftDate
+          : todayWib;
+      setSelectedDateStr(nextDate);
+      setShiftCashierName(cashierName);
+      setEnvelopePhotoUrl(null);
+      setEnvelopePhotoSizeKB(null);
+    }
+  }, [open, storeId, initialShiftDate, todayWib, canBackdateShift, cashierName, activeBranches, currentStore?.store_id]);
+
+  const effectiveStoreId =
+    canBackdateShift && allowBranchSwitch ? selectedStoreId || storeId : storeId;
+  const effectiveStoreObj = useMemo(
+    () =>
+      activeBranches.find((s) => s.store_id === effectiveStoreId) ||
+      userStores.find((s) => s.store_id === effectiveStoreId) ||
+      currentStore,
+    [activeBranches, userStores, effectiveStoreId, currentStore]
+  );
+  const effectiveStoreName =
+    effectiveStoreObj?.store_name || storeName || 'Laundry Pro 88';
+  const effectiveDateStr = canBackdateShift ? selectedDateStr || todayWib : todayWib;
+  const isBackdated = canBackdateShift && effectiveDateStr !== todayWib;
+  const resolvedOwnerWa =
+    ownerWhatsapp ??
+    effectiveStoreObj?.store_owner_whatsapp ??
+    currentStore?.store_owner_whatsapp ??
+    '';
+
+  // Fetch exact ledger for the chosen store & date whenever backdated, switched branch, or no preloaded revenue passed
+  const shouldFetchLedger =
+    open &&
+    Boolean(effectiveStoreId) &&
+    (isBackdated || !passedRevenue || effectiveStoreId !== storeId);
+
+  const { data: fetchedRevenue, isFetching: loadingLedger } = useDailyRevenueLedger(
+    effectiveStoreId ? [effectiveStoreId] : [],
+    effectiveDateStr,
+    shouldFetchLedger
+  );
+
+  const revenue: DailyRevenueSummary88 = shouldFetchLedger
+    ? fetchedRevenue || EMPTY_REVENUE_SUMMARY
+    : passedRevenue || EMPTY_REVENUE_SUMMARY;
 
   const { data: todayExpenses = [] } = useQuery({
-    queryKey: ['shift-cash-expenses', storeId, todayStr],
-    enabled: open && !!storeId,
+    queryKey: ['shift-cash-expenses', effectiveStoreId, effectiveDateStr],
+    enabled: open && !!effectiveStoreId,
     queryFn: async (): Promise<ExpenseRecord88[]> => {
       const { data, error } = await (supabase as any)
         .from('expenses')
         .select('*')
-        .eq('store_id', storeId)
-        .eq('expense_date', todayStr)
+        .eq('store_id', effectiveStoreId)
+        .eq('expense_date', effectiveDateStr)
         .neq('status', 'VOIDED')
         .order('created_at', { ascending: true });
       if (error) return [];
@@ -107,37 +222,69 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     },
   });
 
-  // Open-shift CASH_DRAWER Kasbon disbursements (shift_id IS NULL) — strictly separate from Sales & OPEX
-  const { data: openShiftKasbons = [] } = useQuery({
-    queryKey: ['shift-kasbon', 'disbursed', storeId],
-    enabled: open && !!storeId,
-    queryFn: async (): Promise<KasbonRequestRow[]> => {
+  // Check if a shift closing already exists for this branch & date (warns against accidental duplicates)
+  const { data: existingShiftsForDate = [] } = useQuery({
+    queryKey: ['shift-closings', 'check-date', effectiveStoreId, effectiveDateStr],
+    enabled: open && !!effectiveStoreId && canBackdateShift,
+    queryFn: async (): Promise<Array<{ id: string; cashier_name: string; closed_at: string }>> => {
       const { data, error } = await (supabase as any)
-        .from('kasbon_requests')
-        .select('*')
-        .eq('disburse_branch_id', storeId)
-        .eq('channel', 'CASH_DRAWER')
-        .eq('status', 'DISBURSED')
-        .is('shift_id', null)
-        .order('disbursed_at', { ascending: true });
+        .from('shift_closings')
+        .select('id, cashier_name, closed_at')
+        .eq('store_id', effectiveStoreId)
+        .order('closed_at', { ascending: false })
+        .limit(60);
       if (error) return [];
-      return (data || []) as KasbonRequestRow[];
+      return ((data || []) as Array<{ id: string; cashier_name: string; closed_at: string }>).filter(
+        (row) => getShiftWibDateStr(row.closed_at) === effectiveDateStr
+      );
     },
   });
 
-  // Open-shift Kasbon Void Returns (only adds back physical cash drawer, NEVER sales revenue)
+  // CASH_DRAWER Kasbon disbursements:
+  // - Same-day closing: open-shift (shift_id IS NULL) as before
+  // - Backdated closing: strictly disbursed on effectiveDateStr (WIB), never touches today's open shift
+  const { data: openShiftKasbons = [] } = useQuery({
+    queryKey: ['shift-kasbon', 'disbursed', effectiveStoreId, isBackdated ? effectiveDateStr : 'open'],
+    enabled: open && !!effectiveStoreId,
+    queryFn: async (): Promise<KasbonRequestRow[]> => {
+      let query = (supabase as any)
+        .from('kasbon_requests')
+        .select('*')
+        .eq('disburse_branch_id', effectiveStoreId)
+        .eq('channel', 'CASH_DRAWER')
+        .in('status', ['DISBURSED', 'DEDUCTED'])
+        .order('disbursed_at', { ascending: true });
+      if (!isBackdated) {
+        query = query.eq('status', 'DISBURSED').is('shift_id', null);
+      }
+      const { data, error } = await query;
+      if (error) return [];
+      const rows = (data || []) as KasbonRequestRow[];
+      if (!isBackdated) return rows;
+      return rows.filter(
+        (k) => getShiftWibDateStr(k.disbursed_at || k.approved_at || k.requested_at) === effectiveDateStr
+      );
+    },
+  });
+
+  // Kasbon Void Returns (only adds back physical cash drawer, NEVER sales revenue)
   const { data: openShiftKasbonReturns = [] } = useQuery({
-    queryKey: ['shift-kasbon', 'void-returns', storeId],
-    enabled: open && !!storeId,
+    queryKey: ['shift-kasbon', 'void-returns', effectiveStoreId, isBackdated ? effectiveDateStr : 'open'],
+    enabled: open && !!effectiveStoreId,
     queryFn: async (): Promise<KasbonVoidReturnRow[]> => {
-      const { data, error } = await (supabase as any)
+      let query = (supabase as any)
         .from('kasbon_void_returns')
         .select('*')
-        .eq('store_id', storeId)
-        .is('shift_id', null)
+        .eq('store_id', effectiveStoreId)
         .order('created_at', { ascending: true });
+      if (!isBackdated) {
+        query = query.is('shift_id', null);
+      }
+      const { data, error } = await query;
       if (error) return [];
-      return (data || []) as KasbonVoidReturnRow[];
+      const rows = (data || []) as KasbonVoidReturnRow[];
+      if (!isBackdated) return rows;
+      return rows.filter((r) => getShiftWibDateStr(r.created_at) === effectiveDateStr);
     },
   });
 
@@ -195,13 +342,6 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     }
   }, [open, targetCashFisik]);
 
-  useEffect(() => {
-    if (open) {
-      setEnvelopePhotoUrl(null);
-      setEnvelopePhotoSizeKB(null);
-    }
-  }, [open]);
-
   const handleEnvelopeFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -212,7 +352,7 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     }
     setUploadingPhoto(true);
     try {
-      const uploaded = await uploadShiftEnvelopePhoto(file, storeId);
+      const uploaded = await uploadShiftEnvelopePhoto(file, effectiveStoreId);
       setEnvelopePhotoUrl(uploaded.url);
       setEnvelopePhotoSizeKB(uploaded.sizeKB);
       toast.success(`Foto amplop tutup kasir siap (${uploaded.sizeKB} KB).`);
@@ -225,6 +365,10 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
 
   const cashCounted = Math.max(0, Number(cashCountedInput) || 0);
   const cashDiff = cashCounted - targetCashFisik;
+  const effectiveCashierName = shiftCashierName.trim() || cashierName;
+  const shiftDateDisplayLabel = isBackdated
+    ? `${formatShiftDateIndoWIB(`${effectiveDateStr}T12:00:00+07:00`)} (Susulan)`
+    : formatTodayDateID();
 
   const openShiftWhatsApp = () => {
     if (!resolvedOwnerWa.trim()) {
@@ -234,9 +378,9 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       return;
     }
     const msg = buildShiftClosingWAMessage({
-      storeName,
-      dateLabel: formatTodayDateID(),
-      cashierName,
+      storeName: effectiveStoreName,
+      dateLabel: shiftDateDisplayLabel,
+      cashierName: effectiveCashierName,
       todayOrderTurnover: revenue.todayOrderTurnover,
       unpaidReceivablesToday: revenue.unpaidReceivablesToday,
       previousOrdersSettledToday: revenue.previousOrdersSettledToday,
@@ -259,13 +403,33 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       cashDiff,
       notes:
         notes.trim() ||
-        (cashDiff === 0 ? 'Laci kasir cocok 100%, tidak ada selisih.' : '-'),
+        (cashDiff === 0
+          ? isBackdated
+            ? `Tutup shift susulan tanggal ${effectiveDateStr} (laci cocok 100%).`
+            : 'Laci kasir cocok 100%, tidak ada selisih.'
+          : '-'),
     });
     window.open(buildWhatsAppUrl(resolvedOwnerWa, msg), '_blank', 'noopener,noreferrer');
     toast.success(`Membuka WhatsApp Owner (${resolvedOwnerWa}) dengan ringkasan Tutup Shift!`);
   };
 
   const handleSaveShift = async (alsoSendWA = false) => {
+    if (!effectiveStoreId) {
+      toast.error('Pilih cabang terlebih dahulu.');
+      return;
+    }
+    if (canBackdateShift && effectiveDateStr > todayWib) {
+      toast.error('Tanggal tutup shift tidak boleh melebihi hari ini.');
+      return;
+    }
+    if (canBackdateShift && effectiveDateStr < minAllowedDate) {
+      toast.error(
+        isOwner
+          ? 'Batas tutup shift susulan Owner maksimal 30 hari ke belakang.'
+          : 'Batas tutup shift susulan Manager maksimal 7 hari ke belakang.'
+      );
+      return;
+    }
     if (!envelopePhotoUrl) {
       toast.error('Wajib upload foto amplop tutup kasir terlebih dahulu sebelum menyimpan shift.');
       return;
@@ -276,16 +440,27 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
     }
     setSaving(true);
     try {
-      const branchCode = getBranchCodeByStore(storeId, storeName);
+      const branchCode = getBranchCodeByStore(effectiveStoreId, effectiveStoreName);
+      const timestamps = isBackdated
+        ? buildBackdatedShiftTimestamps(effectiveDateStr)
+        : {
+            clockInAt: clockInAt || new Date().toISOString(),
+            closedAt: new Date().toISOString(),
+          };
+      const defaultMatchNote = `Laci kasir cocok 100% (Modal ${formatRp(openingCash)} + Cash Masuk ${formatRp(grossCashSales)} - Pengeluaran Laci ${formatRp(cashDrawerExpenses)}${cashRefunds > 0 ? ` - Refund Tunai ${formatRp(cashRefunds)}` : ''}${kasbonCashDrawerTotal > 0 ? ` - Kasbon Laci ${formatRp(kasbonCashDrawerTotal)}` : ''}${kasbonVoidReturnsTotal > 0 ? ` + Pengembalian Kasbon Void ${formatRp(kasbonVoidReturnsTotal)}` : ''}).`;
+      const finalNotes = isBackdated
+        ? `[Tutup Shift Susulan • diinput oleh ${cashierName}] ${notes.trim() || defaultMatchNote}`
+        : notes.trim() || (cashDiff === 0 ? defaultMatchNote : undefined);
+
       const { data: insertedShift, error: shiftErr } = await (supabase as any)
         .from('shift_closings')
         .insert({
-          store_id: storeId,
+          store_id: effectiveStoreId,
           branch_code: branchCode,
-          branch_name: storeName,
-          cashier_name: cashierName,
-          clock_in_at: clockInAt || new Date().toISOString(),
-          closed_at: new Date().toISOString(),
+          branch_name: effectiveStoreName,
+          cashier_name: effectiveCashierName,
+          clock_in_at: timestamps.clockInAt,
+          closed_at: timestamps.closedAt,
           opening_cash: openingCash,
           cash_sales: revenue.cash,
           cash_drawer_expenses: cashDrawerExpenses,
@@ -302,19 +477,20 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
           grand_total: revenue.total,
           unpaid_receivables: revenue.unpaidReceivablesToday,
           envelope_photo_url: envelopePhotoUrl,
-          notes:
-            notes.trim() ||
-            (cashDiff === 0
-              ? `Laci kasir cocok 100% (Modal ${formatRp(openingCash)} + Cash Masuk ${formatRp(grossCashSales)} - Pengeluaran Laci ${formatRp(cashDrawerExpenses)}${cashRefunds > 0 ? ` - Refund Tunai ${formatRp(cashRefunds)}` : ''}${kasbonCashDrawerTotal > 0 ? ` - Kasbon Laci ${formatRp(kasbonCashDrawerTotal)}` : ''}${kasbonVoidReturnsTotal > 0 ? ` + Pengembalian Kasbon Void ${formatRp(kasbonVoidReturnsTotal)}` : ''}).`
-              : undefined),
+          notes: finalNotes,
         })
         .select('id')
         .single();
       if (shiftErr) throw shiftErr;
 
-      if (insertedShift?.id && (openShiftKasbons.length > 0 || openShiftKasbonReturns.length > 0)) {
+      // Only auto-link open-shift kasbon rows for same-day closing so today's kasbons are never swallowed by a backdated shift
+      if (
+        !isBackdated &&
+        insertedShift?.id &&
+        (openShiftKasbons.length > 0 || openShiftKasbonReturns.length > 0)
+      ) {
         await (supabase as any).rpc('kasbon_link_closed_shift', {
-          p_store_id: storeId,
+          p_store_id: effectiveStoreId,
           p_shift_id: insertedShift.id,
         });
       }
@@ -322,7 +498,11 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
       queryClient.invalidateQueries({ queryKey: ['shift-closings'] });
       queryClient.invalidateQueries({ queryKey: ['shift-kasbon'] });
       queryClient.invalidateQueries({ queryKey: ['kasbon-requests'] });
-      toast.success('Rekap Tutup Shift & Foto Amplop berhasil disimpan ke Dashboard Owner!');
+      toast.success(
+        isBackdated
+          ? `Tutup Shift Susulan ${effectiveStoreName} (${formatShiftDateIndoWIB(timestamps.closedAt)}) & Foto Amplop berhasil disimpan!`
+          : 'Rekap Tutup Shift & Foto Amplop berhasil disimpan ke Dashboard Owner!'
+      );
       if (alsoSendWA) {
         openShiftWhatsApp();
       }
@@ -347,18 +527,109 @@ export const CloseShiftModal: React.FC<CloseShiftModalProps> = ({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-xl">
             <ClipboardCheck className="h-6 w-6 text-blue-600" />
-            Tutup Shift & Cek Laci Kasir
+            {isBackdated ? 'Tutup Shift Susulan & Cek Laci' : 'Tutup Shift & Cek Laci Kasir'}
           </DialogTitle>
           <DialogDescription>
-            {storeName} • Kasir: <b>{cashierName}</b> • Masuk: {formatTimeID(clockInAt)}
+            {effectiveStoreName} • Petugas: <b>{effectiveCashierName}</b> •{' '}
+            {isBackdated
+              ? `Tanggal Shift: ${formatShiftDateIndoWIB(`${effectiveDateStr}T12:00:00+07:00`)}`
+              : `Masuk: ${formatTimeID(clockInAt)}`}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-2">
+          {/* Owner & Manager Only: Branch Switcher (all accessible branches) + Retroactive Date Picker */}
+          {canBackdateShift && (
+            <div className="rounded-xl border-2 border-indigo-200 bg-indigo-50/60 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase text-indigo-900 flex items-center gap-1.5">
+                  <Calendar className="h-4 w-4 text-indigo-700" />
+                  Pilih Cabang &amp; Tanggal Shift (Khusus Owner / Manager)
+                </span>
+                {isBackdated && (
+                  <Badge className="bg-amber-600 text-white text-[10px] font-extrabold gap-1">
+                    <Clock className="h-3 w-3" />
+                    Mode Susulan
+                  </Badge>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {allowBranchSwitch && activeBranches.length > 0 && (
+                  <div className="space-y-1">
+                    <Label className="text-xs font-bold text-slate-700 flex items-center gap-1">
+                      <Building2 className="h-3.5 w-3.5 text-indigo-700" />
+                      Cabang *
+                    </Label>
+                    <Select value={effectiveStoreId} onValueChange={setSelectedStoreId}>
+                      <SelectTrigger className="h-10 bg-white rounded-xl font-bold text-xs">
+                        <SelectValue placeholder="Pilih cabang..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {activeBranches.map((s) => (
+                          <SelectItem key={s.store_id} value={s.store_id}>
+                            {s.store_name.replace(/^Laundry Pro 88\s*-\s*/i, '')} (
+                            {getBranchCodeByStore(s.store_id, s.store_name)})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <Label className="text-xs font-bold text-slate-700">Tanggal Tutup Shift *</Label>
+                  <Input
+                    type="date"
+                    min={minAllowedDate}
+                    max={todayWib}
+                    value={effectiveDateStr}
+                    onChange={(e) => setSelectedDateStr(e.target.value)}
+                    className="h-10 bg-white rounded-xl font-bold text-sm"
+                  />
+                </div>
+              </div>
+
+              {isBackdated && (
+                <div className="space-y-1">
+                  <Label className="text-xs font-bold text-slate-700">
+                    Nama Kasir / Petugas Shift Tanggal Tersebut
+                  </Label>
+                  <Input
+                    value={shiftCashierName}
+                    onChange={(e) => setShiftCashierName(e.target.value)}
+                    placeholder="Mis. Nisa / Sumi / Dean"
+                    className="h-10 bg-white rounded-xl text-sm font-semibold"
+                  />
+                </div>
+              )}
+
+              {loadingLedger && (
+                <p className="text-xs font-bold text-indigo-700 flex items-center gap-1.5">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Menghitung ulang transaksi tanggal {effectiveDateStr}...
+                </p>
+              )}
+
+              {existingShiftsForDate.length > 0 && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950 flex items-start gap-2">
+                  <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                  <span>
+                    <b>Perhatian:</b> Cabang ini sudah memiliki{' '}
+                    <b>{existingShiftsForDate.length} rekap tutup shift</b> pada tanggal{' '}
+                    <b>{effectiveDateStr}</b> (oleh{' '}
+                    {existingShiftsForDate.map((s) => s.cashier_name).join(', ')}). Pastikan tidak
+                    menginput dobel kecuali memang ada 2 shift di hari tersebut.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Omzet Order vs Uang Masuk Hari Ini (Cash-Basis Clarity) */}
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 text-xs">
             <p className="font-extrabold uppercase tracking-wide text-slate-600">
-              Perbandingan Omzet Order vs Uang Masuk Hari Ini
+              Perbandingan Omzet Order vs Uang Masuk {isBackdated ? `(${effectiveDateStr})` : 'Hari Ini'}
             </p>
             <div className="flex justify-between text-slate-700">
               <span>Omzet Order Dibuat Hari Ini ({revenue.todayOrderCount} order)</span>

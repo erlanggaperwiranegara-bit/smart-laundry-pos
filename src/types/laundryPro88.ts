@@ -289,6 +289,7 @@ export interface ShiftClosingReport88 {
   unpaid_receivables: number;
   notes?: string;
   envelope_photo_url?: string | null;
+  created_at?: string;
 }
 
 export type ServiceCategoryGroup88 =

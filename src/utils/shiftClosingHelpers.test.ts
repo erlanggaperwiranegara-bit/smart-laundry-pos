@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { ShiftClosingReport88 } from '@/types/laundryPro88';
 import {
+  buildBackdatedShiftTimestamps,
   filterShiftClosings,
   formatShiftDateIndoWIB,
   formatShiftTimeWIB,
   getShiftWibDateStr,
+  isBackdatedShiftClosing,
+  shiftWibDateStr,
   summarizeShiftClosings,
 } from './shiftClosingHelpers';
 
@@ -124,5 +127,19 @@ describe('shiftClosingHelpers', () => {
     expect(summary.totalNetEnvelopeCash).toBe(660000);
     expect(summary.totalKasbonCashDrawer).toBe(50000);
     expect(summary.totalGrandRevenue).toBe(1400000);
+  });
+
+  it('detects backdated shift closings and builds canonical WIB timestamps for retroactive dates', () => {
+    const ts = buildBackdatedShiftTimestamps('2026-12-31');
+    expect(getShiftWibDateStr(ts.clockInAt)).toBe('2026-12-31');
+    expect(getShiftWibDateStr(ts.closedAt)).toBe('2026-12-31');
+    expect(formatShiftTimeWIB(ts.clockInAt)).toBe('08.00');
+    expect(formatShiftTimeWIB(ts.closedAt)).toBe('21.00');
+
+    // Closed for 31 Dec, submitted on 1 Jan 18:30 WIB -> backdated!
+    expect(isBackdatedShiftClosing(ts.closedAt, '2027-01-01T11:30:00.000Z')).toBe(true);
+    // Closed for 31 Dec, submitted on 31 Dec 21:05 WIB -> normal same-day closing!
+    expect(isBackdatedShiftClosing(ts.closedAt, '2026-12-31T14:05:00.000Z')).toBe(false);
+    expect(shiftWibDateStr('2027-01-01', -1)).toBe('2026-12-31');
   });
 });

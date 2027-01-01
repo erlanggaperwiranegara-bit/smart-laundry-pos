@@ -51,14 +51,21 @@ export async function recordPaymentEvent(params: {
   }
 }
 
-export function useDailyRevenueLedger(storeIds: string[]) {
+export function useDailyRevenueLedger(
+  storeIds: string[],
+  targetDateStr?: string,
+  enabledOverride = true
+) {
   const queryClient = useQueryClient();
 
   const query = useQuery({
-    queryKey: ['payment-events', 'today', storeIds],
-    enabled: storeIds.length > 0,
+    queryKey: ['payment-events', targetDateStr || 'today', storeIds],
+    enabled: enabledOverride && storeIds.length > 0,
     queryFn: async (): Promise<DailyRevenueSummary88> => {
-      const today = new Date();
+      // If a specific YYYY-MM-DD date is passed (e.g. retroactive shift closing), anchor at local noon
+      const targetDay = targetDateStr
+        ? new Date(`${targetDateStr}T12:00:00`)
+        : new Date();
 
       const [{ data: rawEvents }, { data: rawRefunds }, { data: rawOrders }] = await Promise.all([
         (supabase as any)
@@ -83,7 +90,7 @@ export function useDailyRevenueLedger(storeIds: string[]) {
         allEvents: (rawEvents || []) as PaymentEvent88[],
         allRefunds: (rawRefunds || []) as OrderRefund88[],
         allOrders: (rawOrders || []) as unknown as LaundryOrder88[],
-        today,
+        today: targetDay,
       });
     },
   });

@@ -42,7 +42,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { formatShiftDateIndoWIB } from '@/utils/shiftClosingHelpers';
+import {
+  formatShiftDateIndoWIB,
+  getTodayWibDateStr,
+  isBackdatedShiftClosing,
+  shiftWibDateStr,
+} from '@/utils/shiftClosingHelpers';
+import { CloseShiftModal } from '@/components/kasir/CloseShiftModal';
 import {
   ManagerResolveMismatchModal,
   ManagerReviewApprovalModal,
@@ -112,6 +118,7 @@ export const OwnerManagerDashboard: React.FC = () => {
     isBulk: boolean;
   } | null>(null);
   const [resolveMismatchOrder, setResolveMismatchOrder] = useState<LaundryOrder88 | null>(null);
+  const [backdateShiftOpen, setBackdateShiftOpen] = useState(false);
   const [shiftPhotoPreview, setShiftPhotoPreview] = useState<{
     url: string;
     title: string;
@@ -1200,10 +1207,21 @@ export const OwnerManagerDashboard: React.FC = () => {
       {/* Rekap Tutup Shift Kasir */}
       <Card className="border-slate-200 rounded-2xl bg-white">
         <CardHeader className="pb-2">
-          <CardTitle className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-            <ClipboardCheck className="h-5 w-5 text-blue-600" />
-            Hasil Rekap Tutup Shift Kasir ({shiftClosings.length})
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <ClipboardCheck className="h-5 w-5 text-blue-600" />
+              Hasil Rekap Tutup Shift Kasir ({shiftClosings.length})
+            </CardTitle>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => setBackdateShiftOpen(true)}
+              className="h-9 px-3.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl text-xs"
+            >
+              <Plus className="h-4 w-4 mr-1" />
+              Tutup Kasir Susulan
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="space-y-3">
           {shiftClosings.length === 0 ? (
@@ -1225,6 +1243,15 @@ export const OwnerManagerDashboard: React.FC = () => {
                     <Badge variant="outline" className="bg-white font-bold text-slate-700 text-xs">
                       {formatShiftDateIndoWIB(sc.closed_at)}
                     </Badge>
+                    {isBackdatedShiftClosing(sc.closed_at, sc.created_at) && (
+                      <Badge
+                        variant="outline"
+                        className="bg-amber-50 border-amber-300 text-amber-900 font-bold text-[11px] gap-1"
+                      >
+                        <Clock className="h-3 w-3" />
+                        Tutup Shift Susulan
+                      </Badge>
+                    )}
                     <span className="text-xs text-slate-600">
                       • Kasir: <b>{sc.cashier_name}</b> ({formatTimeID(sc.clock_in_at)} –{' '}
                       {formatTimeID(sc.closed_at)})
@@ -1357,6 +1384,27 @@ export const OwnerManagerDashboard: React.FC = () => {
           setSelectedOverdueIds([]);
           refreshAll();
         }}
+      />
+
+      {/* Retroactive Shift Closing Modal (Owner & Manager — All Accessible Branches) */}
+      <CloseShiftModal
+        open={backdateShiftOpen}
+        onOpenChange={setBackdateShiftOpen}
+        storeId={
+          selectedBranchFilter !== 'ALL'
+            ? selectedBranchFilter
+            : currentStore?.store_id || userStores.find((s) => s.is_active !== false)?.store_id || ''
+        }
+        storeName={
+          userStores.find((s) => s.store_id === selectedBranchFilter)?.store_name ||
+          currentStore?.store_name ||
+          'Laundry Pro 88'
+        }
+        cashierName={user?.full_name || (isOwner ? 'Owner' : 'Manager')}
+        clockInAt={null}
+        allowBranchSwitch
+        initialShiftDate={shiftWibDateStr(getTodayWibDateStr(), -1)}
+        onShiftClosed={() => refreshAll()}
       />
 
       {/* Shift Envelope Photo Preview Dialog */}

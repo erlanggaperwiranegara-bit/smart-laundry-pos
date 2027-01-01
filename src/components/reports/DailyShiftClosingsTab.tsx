@@ -7,10 +7,12 @@ import {
   Camera,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   CreditCard,
   ExternalLink,
   Eye,
   FileSpreadsheet,
+  Plus,
   QrCode,
   RefreshCw,
   Wallet,
@@ -19,6 +21,8 @@ import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
 import { useStore } from '@/contexts/StoreContext';
+import { useAuth } from '@/contexts/AuthContext';
+import { CloseShiftModal } from '@/components/kasir/CloseShiftModal';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -42,6 +46,7 @@ import {
   formatShiftDateIndoWIB,
   formatShiftTimeWIB,
   getTodayWibDateStr,
+  isBackdatedShiftClosing,
   summarizeShiftClosings,
 } from '@/utils/shiftClosingHelpers';
 
@@ -55,6 +60,7 @@ function shiftDateOffset(baseYmd: string, daysDelta: number): string {
 
 export const DailyShiftClosingsTab: React.FC = () => {
   const { userStores } = useStore();
+  const { user } = useAuth();
   const todayWib = useMemo(() => getTodayWibDateStr(), []);
 
   const [selectedBranch, setSelectedBranch] = useState<string>('ALL');
@@ -64,11 +70,24 @@ export const DailyShiftClosingsTab: React.FC = () => {
   const [rangeEnd, setRangeEnd] = useState<string>(todayWib);
   const [onlyWithDiff, setOnlyWithDiff] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [closeShiftOpen, setCloseShiftOpen] = useState(false);
   const [previewPhoto, setPreviewPhoto] = useState<{
     url: string;
     title: string;
     subtitle: string;
   } | null>(null);
+
+  const activeBranchesOnly = useMemo(
+    () => userStores.filter((s) => s.is_active !== false),
+    [userStores]
+  );
+  const defaultModalStore = useMemo(
+    () =>
+      (selectedBranch !== 'ALL'
+        ? activeBranchesOnly.find((s) => s.store_id === selectedBranch)
+        : activeBranchesOnly[0]) || activeBranchesOnly[0],
+    [selectedBranch, activeBranchesOnly]
+  );
 
   const activeWindow = useMemo(() => {
     if (dateMode === 'single_day') {
@@ -164,6 +183,14 @@ export const DailyShiftClosingsTab: React.FC = () => {
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                onClick={() => setCloseShiftOpen(true)}
+                className="h-10 px-4 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl"
+              >
+                <Plus className="h-4 w-4 mr-1.5" />
+                Tutup Kasir Susulan
+              </Button>
               <Button
                 type="button"
                 variant="outline"
@@ -448,6 +475,15 @@ export const DailyShiftClosingsTab: React.FC = () => {
                           <Calendar className="h-3 w-3 mr-1" />
                           {dateLabel}
                         </Badge>
+                        {isBackdatedShiftClosing(sc.closed_at, sc.created_at) && (
+                          <Badge
+                            variant="outline"
+                            className="bg-amber-50 border-amber-300 text-amber-900 font-bold text-[11px] gap-1"
+                          >
+                            <Clock className="h-3 w-3" />
+                            Tutup Shift Susulan
+                          </Badge>
+                        )}
                       </div>
                       <p className="text-xs text-slate-600">
                         Kasir: <b className="text-slate-900">{sc.cashier_name}</b> • Shift{' '}
@@ -590,6 +626,19 @@ export const DailyShiftClosingsTab: React.FC = () => {
           )}
         </CardContent>
       </Card>
+
+      {/* Retroactive / Susulan Shift Closing Modal (All Active Branches) */}
+      <CloseShiftModal
+        open={closeShiftOpen}
+        onOpenChange={setCloseShiftOpen}
+        storeId={defaultModalStore?.store_id || ''}
+        storeName={defaultModalStore?.store_name || 'Laundry Pro 88'}
+        cashierName={user?.full_name || 'Owner'}
+        clockInAt={null}
+        allowBranchSwitch
+        initialShiftDate={dateMode === 'single_day' && singleDate ? singleDate : shiftDateOffset(todayWib, -1)}
+        onShiftClosed={() => void refetch()}
+      />
 
       {/* Envelope Photo Lightbox Modal */}
       <Dialog open={!!previewPhoto} onOpenChange={(o) => !o && setPreviewPhoto(null)}>

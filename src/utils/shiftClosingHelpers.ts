@@ -40,6 +40,44 @@ export function getTodayWibDateStr(now: Date = new Date()): string {
 }
 
 /**
+ * Returns YYYY-MM-DD shifted by `daysDelta` days in WIB calendar arithmetic.
+ */
+export function shiftWibDateStr(baseYmd: string, daysDelta: number): string {
+  const d = new Date(`${baseYmd}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return baseYmd;
+  d.setUTCDate(d.getUTCDate() + daysDelta);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Returns true if the shift closing WIB date differs from the server record creation WIB date
+ * (i.e. submitted retroactively on a later day as "Tutup Shift Susulan").
+ */
+export function isBackdatedShiftClosing(
+  closedAtIso: string | null | undefined,
+  createdAtIso: string | null | undefined
+): boolean {
+  if (!closedAtIso || !createdAtIso) return false;
+  const closedDay = getShiftWibDateStr(closedAtIso);
+  const createdDay = getShiftWibDateStr(createdAtIso);
+  if (!closedDay || !createdDay) return false;
+  return closedDay !== createdDay;
+}
+
+/**
+ * Builds canonical WIB shift timestamps (08:00 – 21:00 WIB) for a backdated closing date YYYY-MM-DD.
+ */
+export function buildBackdatedShiftTimestamps(ymdWib: string): {
+  clockInAt: string;
+  closedAt: string;
+} {
+  return {
+    clockInAt: new Date(`${ymdWib}T08:00:00+07:00`).toISOString(),
+    closedAt: new Date(`${ymdWib}T21:00:00+07:00`).toISOString(),
+  };
+}
+
+/**
  * Formats an ISO timestamp into readable WIB date e.g. "Rab, 30 Des 2026".
  */
 export function formatShiftDateIndoWIB(isoTimestamp: string | null | undefined): string {
